@@ -1,8 +1,12 @@
 --[[
-    KhacPhu Hub — bản tự viết (không cần key, không nhập key)
+    KhacPhu Hub v2 — bản tự viết (không cần key, không nhập key)
     Cách dùng: đưa file này lên GitHub (raw), rồi chạy:
         loadstring(game:HttpGet("https://raw.githubusercontent.com/<user>/<repo>/main/KhacPhuHub.lua"))()
     Bật/tắt menu: RightShift hoặc nút X (thu lại thành icon nhỏ, bấm để mở lại)
+
+    v2 thêm: bộ ESP đầy đủ (quái / người chơi / trái / berry / rương / hoa / gear / event / đảo)
+             + khoảng cách theo mét, Auto Berry, Noclip, Low CPU, tốc độ thuyền,
+             thanh thông tin Lv / Beli / Fragment, teleport theo từ khoá, Server Hop.
 ]]
 
 repeat task.wait() until game:IsLoaded()
@@ -15,12 +19,14 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local UserInputService = game:GetService("UserInputService")
 local TeleportService = game:GetService("TeleportService")
 local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
 local PlayerGui = plr:WaitForChild("PlayerGui")
 
 ----------------------------------------------------------------------
 -- CONFIG
 ----------------------------------------------------------------------
 local Config = {
+    -- Farm
     AutoFarm = false,
     FarmFilter = "",
     FarmDelay = 0.25,
@@ -29,10 +35,22 @@ local Config = {
     QuestLevel = 1,
     AutoChest = false,
     ChestRadius = 500,
+    AutoBerry = false,
+    BerryRadius = 500,
     FruitSniper = false,
     FruitRadius = 500,
+    -- ESP
     ESPEnemy = false,
+    ESPPlayer = false,
     ESPFruit = false,
+    ESPBerry = false,
+    ESPChest = false,
+    ESPFlower = false,
+    ESPGear = false,
+    ESPEvent = false,
+    ESPIsland = false,
+    IslandKeyword = "island",
+    -- Misc
     AntiAFK = true,
     FastAttack = false,
     WalkSpeedEnabled = false,
@@ -41,13 +59,16 @@ local Config = {
     JumpPower = 120,
     FarmLevel = false,
     MaxLevel = 3000,
-    ESPPlayer = false,
-    ESPIsland = false,
-    IslandKeyword = "island",
+    Noclip = false,
+    LowCPU = false,
+    BoatOn = false,
+    BoatSpeed = 150,
+    -- Raid / Race
     RaidIsland = "Flame",
     AutoRaid = false,
     RaceKeyword = "Trial",
     RaceAuto = false,
+    -- Combat
     Aimbot = false,
     AimbotPlayers = true,
     AimbotEnemies = true,
@@ -55,6 +76,7 @@ local Config = {
     AutoSkill = false,
     SkillDelay = 0.35,
     AutoBounty = false,
+    -- Fruit / stat
     AutoRandomFruit = false,
     RandomDelay = 1.5,
     StatAuto = false,
@@ -104,7 +126,25 @@ local function invoke(...)
     if ok then return res end
 end
 
--- Lấy cấp độ người chơi (thử nhiều nguồn cho chắc)
+-- Đọc chỉ số từ leaderstats / attribute (không gọi remote)
+local function readStat(name)
+    local ls = plr:FindFirstChild("leaderstats")
+    if ls then
+        local v = ls:FindFirstChild(name)
+        if v and v:IsA("ValueBase") then return v.Value end
+    end
+    local ok, a = pcall(function() return plr:GetAttribute(name) end)
+    if ok and a ~= nil then return a end
+    local data = plr:FindFirstChild("Data")
+    if data then
+        local d = data:FindFirstChild(name)
+        if d and d:IsA("ValueBase") then return d.Value end
+    end
+    return nil
+end
+
+-- Lấy cấp độ người chơi (thử nhiều nguồn cho chắc, có cache cho remote)
+local levelCache, levelCacheTime = nil, 0
 local function getLevel()
     local ok, v = pcall(function() return plr:GetAttribute("Level") end)
     if ok and type(v) == "number" then return v end
@@ -120,9 +160,27 @@ local function getLevel()
         local slv = stats:FindFirstChild("Level")
         if slv and slv:IsA("ValueBase") then return slv.Value end
     end
-    local res = invoke("GetPlayerLevel")
-    if type(res) == "number" then return res end
-    return nil
+    if os.clock() - levelCacheTime > 5 then
+        levelCacheTime = os.clock()
+        local res = invoke("GetPlayerLevel")
+        if type(res) == "number" then levelCache = res end
+    end
+    return levelCache
+end
+
+local function fmtNum(n)
+    if type(n) ~= "number" then return "?" end
+    local s = tostring(math.floor(n))
+    local out = {}
+    local len = #s
+    for i = 1, len do
+        out[#out + 1] = s:sub(i, i)
+        local rem = len - i
+        if rem > 0 and rem % 3 == 0 then
+            out[#out + 1] = ","
+        end
+    end
+    return table.concat(out)
 end
 
 -- Enemies
@@ -182,7 +240,7 @@ local function findNearestEnemy(filterText)
 end
 
 -- Attack
-local ATTACK_KEYS = { "Z", "X", "C", "V", "F" }
+local ATTACK_KEYS = { "Z", "X", "C", "V" }
 
 local function sendKey(key)
     pcall(function()
@@ -202,29 +260,34 @@ local function attack()
     end)
 end
 
--- Chests
-local function getChestList()
-    local list = {}
-    for _, v in ipairs(Workspace:GetDescendants()) do
-        if v:IsA("BasePart") or v:IsA("Model") then
-            local nm = string.lower(v.Name)
-            if string.find(nm, "chest", 1, true) then
-                table.insert(list, v)
-            end
-        end
-    end
-    return list
-end
-
 local function getPosOf(v)
+    if v == nil then return nil end
     if v:IsA("BasePart") then
         return v.Position
     end
-    local part = v:FindFirstChild("HumanoidRootPart") or v:FindFirstChild("Handle") or v:FindFirstChildWhichIsA("BasePart")
+    local part = v:FindFirstChild("HumanoidRootPart") or v:FindFirstChild("Handle") or v:FindFirstChildWhichIsA("BasePart", true)
     if part then
         return part.Position
     end
     return nil
+end
+
+local function nearestInList(list, radius)
+    local root = getRoot()
+    if not root then return nil end
+    local best, bestDist = nil, radius or math.huge
+    for _, v in ipairs(list) do
+        if v and v.Parent then
+            local p = getPosOf(v)
+            if p then
+                local d = (p - root.Position).Magnitude
+                if d < bestDist then
+                    best, bestDist = v, d
+                end
+            end
+        end
+    end
+    return best, bestDist
 end
 
 -- Tìm đối tượng gần nhất theo từ khoá trong tên (NPC / đảo / vật)
@@ -235,12 +298,14 @@ local function findClosestByKeyword(keyword)
     if keyword == "" then return nil end
     local best, bestDist = nil, math.huge
     for _, v in ipairs(Workspace:GetDescendants()) do
-        if (v:IsA("Model") or v:IsA("BasePart")) and string.find(string.lower(v.Name), keyword, 1, true) then
-            local p = getPosOf(v)
-            if p then
-                local d = (p - root.Position).Magnitude
-                if d < bestDist then
-                    best, bestDist = v, d
+        if v:IsA("Model") or v:IsA("BasePart") then
+            if string.find(string.lower(v.Name), keyword, 1, true) then
+                local p = getPosOf(v)
+                if p then
+                    local d = (p - root.Position).Magnitude
+                    if d < bestDist then
+                        best, bestDist = v, d
+                    end
                 end
             end
         end
@@ -260,54 +325,6 @@ local function tpByKeyword(keyword)
     return false
 end
 
-local function findNearestChest()
-    local root = getRoot()
-    if not root then return nil end
-    local best, bestDist = nil, Config.ChestRadius or 500
-    for _, c in ipairs(getChestList()) do
-        local p = getPosOf(c)
-        if p then
-            local d = (p - root.Position).Magnitude
-            if d < bestDist then
-                best, bestDist = c, d
-            end
-        end
-    end
-    return best
-end
-
--- Fruits
-local function isFruit(v)
-    local nm = string.lower(v.Name)
-    return string.find(nm, "fruit", 1, true) ~= nil
-end
-
-local function getFruitList()
-    local list = {}
-    for _, v in ipairs(Workspace:GetDescendants()) do
-        if (v:IsA("BasePart") or v:IsA("Model") or v:IsA("Tool")) and isFruit(v) then
-            table.insert(list, v)
-        end
-    end
-    return list
-end
-
-local function findNearestFruit()
-    local root = getRoot()
-    if not root then return nil end
-    local best, bestDist = nil, Config.FruitRadius or 500
-    for _, f in ipairs(getFruitList()) do
-        local p = getPosOf(f)
-        if p then
-            local d = (p - root.Position).Magnitude
-            if d < bestDist then
-                best, bestDist = f, d
-            end
-        end
-    end
-    return best
-end
-
 -- Touch (nhặt vật phẩm)
 local function fireTouch(part)
     pcall(function()
@@ -317,6 +334,101 @@ local function fireTouch(part)
             firetouchinterest(root, part, 1)
         end
     end)
+end
+
+local function touchAllOf(obj)
+    if obj == nil then return end
+    if obj:IsA("BasePart") then
+        fireTouch(obj)
+    else
+        for _, d in ipairs(obj:GetDescendants()) do
+            if d:IsA("BasePart") then
+                fireTouch(d)
+            end
+        end
+    end
+end
+
+----------------------------------------------------------------------
+-- WORLD SCAN (một lần quét dùng cho ESP + farm cho nhẹ)
+----------------------------------------------------------------------
+local World = {
+    berries = {},
+    chests = {},
+    flowers = {},
+    gears = {},
+    events = {},
+    fruits = {},
+    islands = {},
+    time = 0,
+}
+
+local function scanWorld()
+    local w = {
+        berries = {},
+        chests = {},
+        flowers = {},
+        gears = {},
+        events = {},
+        fruits = {},
+        islands = {},
+    }
+    local seen = {}
+    local kwIsland = string.lower(Config.IslandKeyword or "island")
+
+    local function push(list, v)
+        if not seen[v] then
+            seen[v] = true
+            list[#list + 1] = v
+        end
+    end
+
+    pcall(function()
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            local cls = v.ClassName
+            if cls == "Model" or cls == "Part" or cls == "MeshPart" or cls == "Tool" or cls == "UnionOperation" or cls == "WedgePart" then
+                local nm = string.lower(v.Name)
+                if nm ~= "" then
+                    if string.find(nm, "fruit", 1, true)
+                        and not string.find(nm, "dealer", 1, true)
+                        and not string.find(nm, "shop", 1, true)
+                        and not string.find(nm, "gacha", 1, true)
+                        and not string.find(nm, "store", 1, true)
+                        and not string.find(nm, "island", 1, true)
+                        and not string.find(nm, "title", 1, true) then
+                        push(w.fruits, v)
+                    end
+                    if string.find(nm, "berry", 1, true) then
+                        push(w.berries, v)
+                    end
+                    if string.find(nm, "chest", 1, true) then
+                        push(w.chests, v)
+                    end
+                    if string.find(nm, "flower", 1, true) then
+                        push(w.flowers, v)
+                    end
+                    if string.find(nm, "gear", 1, true) then
+                        push(w.gears, v)
+                    end
+                    if string.find(nm, "event", 1, true) then
+                        push(w.events, v)
+                    end
+                    if kwIsland ~= "" and string.find(nm, kwIsland, 1, true) then
+                        push(w.islands, v)
+                    end
+                end
+            end
+        end
+    end)
+
+    World.berries = w.berries
+    World.chests = w.chests
+    World.flowers = w.flowers
+    World.gears = w.gears
+    World.events = w.events
+    World.fruits = w.fruits
+    World.islands = w.islands
+    World.time = os.clock()
 end
 
 ----------------------------------------------------------------------
@@ -390,7 +502,7 @@ new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = header })
 
 new("TextLabel", {
     Name = "Title",
-    Size = UDim2.new(1, -70, 1, 0),
+    Size = UDim2.new(0, 110, 1, 0),
     Position = UDim2.new(0, 12, 0, 0),
     BackgroundTransparency = 1,
     Text = "KhacPhu Hub",
@@ -398,6 +510,19 @@ new("TextLabel", {
     Font = Enum.Font.GothamBold,
     TextSize = 14,
     TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = header,
+})
+
+local infoLabel = new("TextLabel", {
+    Name = "Info",
+    Size = UDim2.new(1, -196, 1, 0),
+    Position = UDim2.new(0, 122, 0, 0),
+    BackgroundTransparency = 1,
+    Text = "Lv ? | Beli ? | Frag ?",
+    TextColor3 = Color3.fromRGB(170, 180, 200),
+    Font = Enum.Font.Gotham,
+    TextSize = 11,
+    TextXAlignment = Enum.TextXAlignment.Right,
     Parent = header,
 })
 
@@ -548,14 +673,14 @@ local function makePage(name, order)
 
     local tab = new("TextButton", {
         Name = name,
-        Size = UDim2.new(1, -12, 0, 30),
-        Position = UDim2.new(0, 6, 0, 6 + (order - 1) * 33),
+        Size = UDim2.new(1, -12, 0, 26),
+        Position = UDim2.new(0, 6, 0, 6 + (order - 1) * 29),
         BackgroundColor3 = Color3.fromRGB(34, 34, 44),
         BorderSizePixel = 0,
         Text = name,
         TextColor3 = Color3.fromRGB(235, 235, 235),
         Font = Enum.Font.GothamSemibold,
-        TextSize = 13,
+        TextSize = 12,
         Parent = sidebar,
     })
     new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = tab })
@@ -584,20 +709,9 @@ local pageRaid = makePage("Raid", 7)
 local pageRace = makePage("Tộc", 8)
 local pageCombat = makePage("Combat", 9)
 
-local PAGE_H = 0
-local function addCard(page)
-    PAGE_H = PAGE_H + 1
-    return new("Frame", {
-        Size = UDim2.new(1, -16, 0, 40),
-        Position = UDim2.new(0, 8, 0, 8 + (#page:GetChildren()) * 0),
-        BackgroundColor3 = Color3.fromRGB(32, 32, 42),
-        BorderSizePixel = 0,
-        Parent = page,
-    })
-end
-
 -- Toggle row
 local toggleButtons = {}
+local onToggle = {}
 
 local function setToggle(key, value)
     Config[key] = value
@@ -605,6 +719,9 @@ local function setToggle(key, value)
     if b then
         b.Text = value and "ON" or "OFF"
         b.BackgroundColor3 = value and Color3.fromRGB(70, 140, 70) or Color3.fromRGB(60, 60, 70)
+    end
+    if onToggle[key] then
+        pcall(onToggle[key], value)
     end
 end
 
@@ -716,6 +833,8 @@ addTextBox(pageFarm, "Lọc tên quái (trống = tất cả)", Config.FarmFilte
 addTextBox(pageFarm, "Tốc độ farm (giây)", Config.FarmDelay, function(t) Config.FarmDelay = tonumber(t) or 0.25 end)
 addToggle(pageFarm, "Auto Chest (tự nhặt rương)", "AutoChest")
 addTextBox(pageFarm, "Bán kính rương", Config.ChestRadius, function(t) Config.ChestRadius = tonumber(t) or 500 end)
+addToggle(pageFarm, "Auto Berry (tự đi hốt berry)", "AutoBerry")
+addTextBox(pageFarm, "Bán kính berry", Config.BerryRadius, function(t) Config.BerryRadius = tonumber(t) or 500 end)
 addToggle(pageFarm, "Chống AFK", "AntiAFK")
 addToggle(pageFarm, "Đánh nhanh (Fast Attack)", "FastAttack")
 addToggle(pageFarm, "Farm LV (tự cày cấp, max 3000)", "FarmLevel")
@@ -741,18 +860,18 @@ end)
 addToggle(pageFruit, "Fruit Sniper (tự động đi lấy trái)", "FruitSniper")
 addTextBox(pageFruit, "Bán kính quét trái", Config.FruitRadius, function(t) Config.FruitRadius = tonumber(t) or 500 end)
 addButton(pageFruit, "Đi tới trái gần nhất", function()
-    local f = findNearestFruit()
+    local f = nearestInList(World.fruits, Config.FruitRadius or 500)
     if f then
         local p = getPosOf(f)
         if p then
             tpTo(p + Vector3.new(0, 3, 0))
             task.wait(0.2)
-            if f:IsA("BasePart") then fireTouch(f) end
+            touchAllOf(f)
         end
     end
 end)
 addButton(pageFruit, "Đếm số trái đang có trên map", function()
-    warn("[KhacPhu Hub] Số trái tìm thấy: " .. tostring(#getFruitList()))
+    warn("[KhacPhu Hub] Số trái tìm thấy: " .. tostring(#World.fruits))
 end)
 addToggle(pageFruit, "Auto random trái ác quỷ", "AutoRandomFruit")
 addTextBox(pageFruit, "Nhịp random (giây)", Config.RandomDelay, function(t) Config.RandomDelay = tonumber(t) or 1.5 end)
@@ -764,11 +883,19 @@ addButton(pageFruit, "Tới chỗ Blox Fruit Dealer", function()
 end)
 
 -- ESP
-addToggle(pageESP, "ESP Quái (viền sáng quái vật)", "ESPEnemy")
-addToggle(pageESP, "ESP Trái (viền + khoảng cách)", "ESPFruit")
-addToggle(pageESP, "ESP Người chơi (kèm khoảng cách)", "ESPPlayer")
-addToggle(pageESP, "ESP Đảo (kèm khoảng cách)", "ESPIsland")
-addTextBox(pageESP, "Từ khoá ESP đảo (mặc định: island)", Config.IslandKeyword, function(t) Config.IslandKeyword = t end)
+addToggle(pageESP, "ESP Quái", "ESPEnemy")
+addToggle(pageESP, "ESP Người chơi", "ESPPlayer")
+addToggle(pageESP, "ESP Trái ác quỷ", "ESPFruit")
+addToggle(pageESP, "ESP Berry", "ESPBerry")
+addToggle(pageESP, "ESP Rương", "ESPChest")
+addToggle(pageESP, "ESP Hoa (Flower)", "ESPFlower")
+addToggle(pageESP, "ESP Gear", "ESPGear")
+addToggle(pageESP, "ESP Event Island", "ESPEvent")
+addToggle(pageESP, "ESP Đảo", "ESPIsland")
+addTextBox(pageESP, "Từ khoá ESP đảo (mặc định: island)", Config.IslandKeyword, function(t)
+    Config.IslandKeyword = t
+    World.time = 0
+end)
 
 -- Teleport
 addButton(pageTele, "Đến quái gần nhất", function()
@@ -779,19 +906,48 @@ addButton(pageTele, "Đến quái gần nhất", function()
     end
 end)
 addButton(pageTele, "Đến rương gần nhất", function()
-    local c = findNearestChest()
+    local c = nearestInList(World.chests, math.huge)
     if c then
         local p = getPosOf(c)
         if p then tpTo(p + Vector3.new(0, 3, 0)) end
     end
 end)
 addButton(pageTele, "Đến trái gần nhất", function()
-    local f = findNearestFruit()
+    local f = nearestInList(World.fruits, math.huge)
     if f then
         local p = getPosOf(f)
         if p then tpTo(p + Vector3.new(0, 3, 0)) end
     end
 end)
+addButton(pageTele, "Đến berry gần nhất", function()
+    local b = nearestInList(World.berries, math.huge)
+    if b then
+        local p = getPosOf(b)
+        if p then tpTo(p + Vector3.new(0, 3, 0)) end
+    end
+end)
+
+local teleKeyword = addTextBox(pageTele, "Tên đối tượng / NPC / đảo", "island", function() end)
+addButton(pageTele, "Đi tới theo từ khoá", function()
+    tpByKeyword(teleKeyword.Text)
+end)
+
+local islandIndex = 0
+addButton(pageTele, "Đảo kế tiếp (xoay vòng)", function()
+    if #World.islands == 0 then scanWorld() end
+    if #World.islands == 0 then
+        warn("[KhacPhu Hub] Không tìm thấy đảo nào.")
+        return
+    end
+    islandIndex = islandIndex % #World.islands + 1
+    local isl = World.islands[islandIndex]
+    local p = getPosOf(isl)
+    if p then
+        tpTo(p + Vector3.new(0, 8, 0))
+        warn("[KhacPhu Hub] Đã tới: " .. tostring(isl.Name))
+    end
+end)
+
 local teleTarget = addTextBox(pageTele, "Tên người chơi", "", function() end)
 addButton(pageTele, "Dịch chuyển tới người chơi", function()
     local name = teleTarget.Text
@@ -812,12 +968,36 @@ addToggle(pageMisc, "Chỉnh tốc độ chạy (Speed)", "WalkSpeedEnabled")
 addTextBox(pageMisc, "Tốc độ", Config.WalkSpeed, function(t) Config.WalkSpeed = tonumber(t) or 32 end)
 addToggle(pageMisc, "Chỉnh lực nhảy (JumpPower)", "JumpEnabled")
 addTextBox(pageMisc, "Lực nhảy", Config.JumpPower, function(t) Config.JumpPower = tonumber(t) or 120 end)
+addToggle(pageMisc, "Noclip (xuyên vật)", "Noclip")
+addToggle(pageMisc, "Low CPU (tắt hiệu ứng, giảm lag)", "LowCPU")
+addToggle(pageMisc, "Tăng tốc thuyền", "BoatOn")
+addTextBox(pageMisc, "Tốc độ thuyền", Config.BoatSpeed, function(t) Config.BoatSpeed = tonumber(t) or 150 end)
 addButton(pageMisc, "Hồi sinh nhân vật (Reset)", function()
     local h = getHum()
     if h then h.Health = 0 end
 end)
 addButton(pageMisc, "Vào lại server (Rejoin)", function()
     TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, plr)
+end)
+addButton(pageMisc, "Server Hop (sang server khác)", function()
+    local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100"
+    local ok, body = pcall(function() return game:HttpGet(url) end)
+    if not ok or type(body) ~= "string" then
+        warn("[KhacPhu Hub] Không lấy được danh sách server.")
+        return
+    end
+    local ok2, data = pcall(function() return HttpService:JSONDecode(body) end)
+    if not ok2 or type(data) ~= "table" or type(data.data) ~= "table" then
+        warn("[KhacPhu Hub] Dữ liệu server không hợp lệ.")
+        return
+    end
+    for _, s in ipairs(data.data) do
+        if s.id and s.id ~= game.JobId and (tonumber(s.playing) or 0) < (tonumber(s.maxPlayers) or 0) then
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, s.id, plr)
+            return
+        end
+    end
+    warn("[KhacPhu Hub] Không tìm thấy server còn chỗ.")
 end)
 -- Chỉ số (stats)
 addToggle(pageMisc, "Auto cộng chỉ số", "StatAuto")
@@ -863,7 +1043,7 @@ addToggle(pageCombat, "Aimbot (khóa camera vào mục tiêu)", "Aimbot")
 addToggle(pageCombat, "Aim vào người chơi", "AimbotPlayers")
 addToggle(pageCombat, "Aim vào quái", "AimbotEnemies")
 addTextBox(pageCombat, "Tầm aim (studs)", Config.AimbotRange, function(t) Config.AimbotRange = tonumber(t) or 400 end)
-addToggle(pageCombat, "Auto bấm chiêu (Z X C V F)", "AutoSkill")
+addToggle(pageCombat, "Auto bấm chiêu (Z X C V)", "AutoSkill")
 addTextBox(pageCombat, "Nhịp bấm chiêu (giây)", Config.SkillDelay, function(t) Config.SkillDelay = tonumber(t) or 0.35 end)
 addToggle(pageCombat, "Auto Bounty (bay tới người chơi + đánh)", "AutoBounty")
 
@@ -884,8 +1064,160 @@ UserInputService.InputBegan:Connect(function(input, processed)
 end)
 
 ----------------------------------------------------------------------
+-- SIDE EFFECTS (Low CPU / Noclip / thuyền)
+----------------------------------------------------------------------
+local lowCpuConn = nil
+local function applyLowCpu(on)
+    local function killFx(inst)
+        if inst:IsA("ParticleEmitter") or inst:IsA("Smoke") or inst:IsA("Sparkles") or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("Fire") or inst:IsA("PostEffect") then
+            inst.Enabled = false
+        end
+    end
+    if on then
+        pcall(function()
+            for _, inst in ipairs(game:GetDescendants()) do
+                pcall(killFx, inst)
+            end
+        end)
+        if lowCpuConn then
+            lowCpuConn:Disconnect()
+            lowCpuConn = nil
+        end
+        local conn
+        conn = game.DescendantAdded:Connect(function(inst)
+            task.defer(function()
+                pcall(killFx, inst)
+            end)
+        end)
+        lowCpuConn = conn
+        pcall(function() getgenv().KhacPhuLowCpu = conn end)
+    else
+        if lowCpuConn then
+            pcall(function() lowCpuConn:Disconnect() end)
+            lowCpuConn = nil
+        end
+        pcall(function() getgenv().KhacPhuLowCpu = nil end)
+    end
+end
+onToggle["LowCPU"] = applyLowCpu
+
+local NOCLIP_PARTS = {
+    Head = true,
+    Torso = true,
+    UpperTorso = true,
+    LowerTorso = true,
+    LeftArm = true,
+    RightArm = true,
+    LeftLeg = true,
+    RightLeg = true,
+    LeftUpperArm = true,
+    RightUpperArm = true,
+    LeftLowerArm = true,
+    RightLowerArm = true,
+    LeftUpperLeg = true,
+    RightUpperLeg = true,
+    LeftLowerLeg = true,
+    RightLowerLeg = true,
+    LeftFoot = true,
+    RightFoot = true,
+}
+
+local noclipWasOn = false
+local boatVel = nil
+
+task.spawn(function()
+    while true do
+        task.wait(0.15)
+        -- Noclip
+        if Config.Noclip and isAlive() then
+            local c = getChar()
+            if c then
+                for _, p in ipairs(c:GetDescendants()) do
+                    if p:IsA("BasePart") and p.CanCollide then
+                        p.CanCollide = false
+                    end
+                end
+            end
+            noclipWasOn = true
+        elseif noclipWasOn then
+            local c = getChar()
+            if c then
+                for _, p in ipairs(c:GetDescendants()) do
+                    if p:IsA("BasePart") and NOCLIP_PARTS[p.Name] then
+                        p.CanCollide = true
+                    end
+                end
+            end
+            noclipWasOn = false
+        end
+
+        -- Tăng tốc thuyền
+        if Config.BoatOn then
+            pcall(function()
+                local hum = getHum()
+                local seat = hum and hum.SeatPart
+                if seat and seat:IsA("VehicleSeat") then
+                    local model = seat:FindFirstAncestorOfClass("Model")
+                    local bv = model and model:FindFirstChildWhichIsA("BodyVelocity", true)
+                    if not bv then
+                        bv = Instance.new("BodyVelocity")
+                        bv.Name = "KhacPhuBoatVel"
+                        bv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+                        bv.Velocity = Vector3.new(0, 0, 0)
+                        bv.Parent = seat
+                        boatVel = bv
+                    end
+                    local speed = tonumber(Config.BoatSpeed) or 150
+                    bv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+                    local v = bv.Velocity
+                    if v.Magnitude > 0.5 then
+                        bv.Velocity = v.Unit * speed
+                    else
+                        bv.Velocity = seat.CFrame.LookVector * speed
+                    end
+                    pcall(function() getgenv().BoatSpeed = speed end)
+                elseif boatVel then
+                    pcall(function() boatVel:Destroy() end)
+                    boatVel = nil
+                end
+            end)
+        elseif boatVel then
+            pcall(function() boatVel:Destroy() end)
+            boatVel = nil
+        end
+    end
+end)
+
+----------------------------------------------------------------------
 -- FEATURE LOOPS
 ----------------------------------------------------------------------
+
+-- Quét map định kỳ (dùng chung cho ESP + farm)
+scanWorld()
+task.spawn(function()
+    while true do
+        task.wait(1.5)
+        scanWorld()
+    end
+end)
+
+-- Thanh thông tin trên header
+task.spawn(function()
+    while true do
+        task.wait(1)
+        pcall(function()
+            local lv = getLevel()
+            local beli = readStat("Beli") or readStat("Money")
+            local frag = readStat("Fragments") or readStat("Fragment")
+            infoLabel.Text = string.format(
+                "Lv %s | Beli %s | Frag %s",
+                lv and tostring(math.floor(lv)) or "?",
+                fmtNum(beli),
+                fmtNum(frag)
+            )
+        end)
+    end
+end)
 
 -- Auto Farm
 task.spawn(function()
@@ -920,19 +1252,31 @@ task.spawn(function()
     while true do
         task.wait(0.5)
         if Config.AutoChest and isAlive() then
-            local c = findNearestChest()
+            local c = nearestInList(World.chests, Config.ChestRadius or 500)
             if c then
                 local p = getPosOf(c)
                 if p then
                     tpTo(p + Vector3.new(0, 3, 0))
                     task.wait(0.15)
-                    if c:IsA("BasePart") then
-                        fireTouch(c)
-                    else
-                        for _, d in ipairs(c:GetDescendants()) do
-                            if d:IsA("BasePart") then fireTouch(d) end
-                        end
-                    end
+                    touchAllOf(c)
+                end
+            end
+        end
+    end
+end)
+
+-- Auto Berry
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if Config.AutoBerry and isAlive() then
+            local b = nearestInList(World.berries, Config.BerryRadius or 500)
+            if b then
+                local p = getPosOf(b)
+                if p then
+                    tpTo(p + Vector3.new(0, 3, 0))
+                    task.wait(0.15)
+                    touchAllOf(b)
                 end
             end
         end
@@ -944,19 +1288,13 @@ task.spawn(function()
     while true do
         task.wait(0.5)
         if Config.FruitSniper and isAlive() then
-            local f = findNearestFruit()
+            local f = nearestInList(World.fruits, Config.FruitRadius or 500)
             if f then
                 local p = getPosOf(f)
                 if p then
                     tpTo(p + Vector3.new(0, 3, 0))
                     task.wait(0.15)
-                    if f:IsA("BasePart") then
-                        fireTouch(f)
-                    else
-                        for _, d in ipairs(f:GetDescendants()) do
-                            if d:IsA("BasePart") then fireTouch(d) end
-                        end
-                    end
+                    touchAllOf(f)
                 end
             end
         end
@@ -993,6 +1331,7 @@ task.spawn(function()
 end)
 
 -- WalkSpeed / JumpPower
+local walkTouched = false
 task.spawn(function()
     while true do
         task.wait(0.3)
@@ -1001,8 +1340,10 @@ task.spawn(function()
             if h then
                 if Config.WalkSpeedEnabled then
                     h.WalkSpeed = tonumber(Config.WalkSpeed) or 32
-                else
+                    walkTouched = true
+                elseif walkTouched then
                     h.WalkSpeed = 16
+                    walkTouched = false
                 end
                 if Config.JumpEnabled then
                     h.UseJumpPower = true
@@ -1013,14 +1354,14 @@ task.spawn(function()
     end
 end)
 
--- ESP (quái / trái / người chơi / đảo) kèm khoảng cách
+-- ESP đầy đủ (quái / người chơi / trái / berry / rương / hoa / gear / event / đảo) kèm khoảng cách
 local espObjects = {}
 
 local function espRootOf(inst)
     if inst:IsA("BasePart") then
         return inst
     end
-    return inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChild("Handle") or inst:FindFirstChildWhichIsA("BasePart")
+    return inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChild("Handle") or inst:FindFirstChildWhichIsA("BasePart", true)
 end
 
 local function espCreate(inst, color, baseText)
@@ -1038,7 +1379,7 @@ local function espCreate(inst, color, baseText)
     if part then
         bill = Instance.new("BillboardGui")
         bill.Name = "KhacPhuESPTag"
-        bill.Size = UDim2.new(0, 160, 0, 26)
+        bill.Size = UDim2.new(0, 180, 0, 28)
         bill.StudsOffset = Vector3.new(0, 3, 0)
         bill.AlwaysOnTop = true
         bill.MaxDistance = 1000000
@@ -1057,45 +1398,85 @@ local function espCreate(inst, color, baseText)
     espObjects[inst] = { hl = hl, bill = bill, lbl = lbl, base = baseText }
 end
 
-local islandCache, islandCacheTime = {}, 0
+local ESP_COLORS = {
+    enemy = Color3.fromRGB(255, 60, 60),
+    player = Color3.fromRGB(90, 170, 255),
+    fruit = Color3.fromRGB(80, 255, 120),
+    berry = Color3.fromRGB(255, 120, 220),
+    chest = Color3.fromRGB(255, 200, 90),
+    flower = Color3.fromRGB(180, 255, 120),
+    gear = Color3.fromRGB(150, 200, 255),
+    event = Color3.fromRGB(255, 100, 60),
+    island = Color3.fromRGB(255, 220, 80),
+}
+
 task.spawn(function()
     while true do
         task.wait(0.4)
-        if Config.ESPEnemy or Config.ESPFruit or Config.ESPPlayer or Config.ESPIsland then
+        local anyOn = Config.ESPEnemy or Config.ESPPlayer or Config.ESPFruit or Config.ESPBerry
+            or Config.ESPChest or Config.ESPFlower or Config.ESPGear or Config.ESPEvent or Config.ESPIsland
+
+        if anyOn then
             local targets = {}
+
             if Config.ESPEnemy then
                 for _, e in ipairs(getEnemyList()) do
-                    targets[e] = { c = Color3.fromRGB(255, 60, 60), b = e.Name }
-                end
-            end
-            if Config.ESPFruit then
-                for _, f in ipairs(getFruitList()) do
-                    targets[f] = { c = Color3.fromRGB(80, 255, 120), b = f.Name }
+                    targets[e] = { c = ESP_COLORS.enemy, b = e.Name }
                 end
             end
             if Config.ESPPlayer then
                 for _, p in ipairs(Players:GetPlayers()) do
                     if p ~= plr and p.Character then
-                        targets[p.Character] = { c = Color3.fromRGB(90, 170, 255), b = p.Name }
+                        targets[p.Character] = { c = ESP_COLORS.player, b = p.Name }
+                    end
+                end
+            end
+            if Config.ESPFruit then
+                for _, f in ipairs(World.fruits) do
+                    if f and f.Parent then
+                        targets[f] = { c = ESP_COLORS.fruit, b = f.Name }
+                    end
+                end
+            end
+            if Config.ESPBerry then
+                for _, f in ipairs(World.berries) do
+                    if f and f.Parent then
+                        targets[f] = { c = ESP_COLORS.berry, b = f.Name }
+                    end
+                end
+            end
+            if Config.ESPChest then
+                for _, f in ipairs(World.chests) do
+                    if f and f.Parent then
+                        targets[f] = { c = ESP_COLORS.chest, b = f.Name }
+                    end
+                end
+            end
+            if Config.ESPFlower then
+                for _, f in ipairs(World.flowers) do
+                    if f and f.Parent then
+                        targets[f] = { c = ESP_COLORS.flower, b = f.Name }
+                    end
+                end
+            end
+            if Config.ESPGear then
+                for _, f in ipairs(World.gears) do
+                    if f and f.Parent then
+                        targets[f] = { c = ESP_COLORS.gear, b = f.Name }
+                    end
+                end
+            end
+            if Config.ESPEvent then
+                for _, f in ipairs(World.events) do
+                    if f and f.Parent then
+                        targets[f] = { c = ESP_COLORS.event, b = f.Name }
                     end
                 end
             end
             if Config.ESPIsland then
-                if os.clock() - islandCacheTime > 2 then
-                    islandCacheTime = os.clock()
-                    islandCache = {}
-                    local kw = string.lower(Config.IslandKeyword or "")
-                    if kw ~= "" then
-                        for _, v in ipairs(Workspace:GetDescendants()) do
-                            if v:IsA("Model") and string.find(string.lower(v.Name), kw, 1, true) then
-                                table.insert(islandCache, v)
-                            end
-                        end
-                    end
-                end
-                for _, v in ipairs(islandCache) do
-                    if v.Parent ~= nil then
-                        targets[v] = { c = Color3.fromRGB(255, 210, 80), b = v.Name }
+                for _, f in ipairs(World.islands) do
+                    if f and f.Parent then
+                        targets[f] = { c = ESP_COLORS.island, b = f.Name }
                     end
                 end
             end
@@ -1107,9 +1488,11 @@ task.spawn(function()
                 else
                     d.hl.FillColor = t.c
                     d.hl.OutlineColor = t.c
+                    d.base = t.b
                     if d.lbl then d.lbl.TextColor3 = t.c end
                 end
             end
+
             for inst, d in pairs(espObjects) do
                 if not targets[inst] then
                     if d.hl then d.hl:Destroy() end
@@ -1125,7 +1508,7 @@ task.spawn(function()
                         local part = espRootOf(inst)
                         if part then
                             local dist = (part.Position - root.Position).Magnitude
-                            d.lbl.Text = string.format("%s [%dm]", d.base, math.floor(dist + 0.5))
+                            d.lbl.Text = string.format("%s [%dm]", d.base, math.floor(dist * 0.28 + 0.5))
                         else
                             d.lbl.Text = d.base
                         end
