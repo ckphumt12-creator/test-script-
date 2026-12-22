@@ -1,5 +1,5 @@
 --[[
-    KhacPhu Hub v2 — bản tự viết (không cần key, không nhập key)
+    KhacPhu Hub v3 — bản tự viết (không cần key, không nhập key)
     Cách dùng: đưa file này lên GitHub (raw), rồi chạy:
         loadstring(game:HttpGet("https://raw.githubusercontent.com/<user>/<repo>/main/KhacPhuHub.lua"))()
     Bật/tắt menu: RightShift hoặc nút X (thu lại thành icon nhỏ, bấm để mở lại)
@@ -7,6 +7,10 @@
     v2 thêm: bộ ESP đầy đủ (quái / người chơi / trái / berry / rương / hoa / gear / event / đảo)
              + khoảng cách theo mét, Auto Berry, Noclip, Low CPU, tốc độ thuyền,
              thanh thông tin Lv / Beli / Fragment, teleport theo từ khoá, Server Hop.
+    v3 thêm: Farm LV tới 2800 + tự nhận nhiệm vụ theo mốc cấp đang đứng,
+             farm bay lơ lửng 4-5 studs (không dịch chuyển tức thời),
+             Auto Chest bay khắp server nhặt Beli liên tục,
+             tab Code có sẵn danh sách code Blox Fruits để nhận + ô dán code bất kỳ để chạy, menu có animation.
 ]]
 
 repeat task.wait() until game:IsLoaded()
@@ -20,6 +24,7 @@ local UserInputService = game:GetService("UserInputService")
 local TeleportService = game:GetService("TeleportService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
 local PlayerGui = plr:WaitForChild("PlayerGui")
 
 ----------------------------------------------------------------------
@@ -58,7 +63,15 @@ local Config = {
     JumpEnabled = false,
     JumpPower = 120,
     FarmLevel = false,
-    MaxLevel = 3000,
+    MaxLevel = 2800,
+    FarmHover = true,
+    FlyHeight = 5,
+    FlySpeed = 70,
+    ChestFlySpeed = 95,
+    QuestAutoStage = false,
+    QuestNameOverride = "",
+    QuestPollDelay = 4,
+    ChestDelay = 0.1,
     Noclip = false,
     LowCPU = false,
     BoatOn = false,
@@ -272,6 +285,18 @@ local function getPosOf(v)
     return nil
 end
 
+-- Bỏ qua part nằm trong model có Humanoid (tránh nhặt trúng bộ phận nhân vật)
+local function isPickup(v)
+    local p = v.Parent
+    local guard = 0
+    while p and guard < 4 do
+        if p:FindFirstChildOfClass("Humanoid") then return false end
+        p = p.Parent
+        guard = guard + 1
+    end
+    return true
+end
+
 local function nearestInList(list, radius)
     local root = getRoot()
     if not root then return nil end
@@ -350,6 +375,280 @@ local function touchAllOf(obj)
 end
 
 ----------------------------------------------------------------------
+----------------------------------------------------------------------
+-- BAY (fly) — di chuyển bằng bay, KHÔNG dịch chuyển tức thời
+----------------------------------------------------------------------
+local Fly = {
+    target = nil,
+    owner = nil,
+    speed = 70,
+}
+
+local function flySet(owner, pos, speed)
+    Fly.target = pos
+    Fly.owner = owner
+    Fly.speed = tonumber(speed) or tonumber(Config.FlySpeed) or 70
+end
+
+local function flyClear(owner)
+    if owner == nil or Fly.owner == owner then
+        Fly.target = nil
+        Fly.owner = nil
+    end
+end
+
+local function flyOwnerIs(owner)
+    return Fly.target ~= nil and Fly.owner == owner
+end
+
+plr.CharacterAdded:Connect(function()
+    Fly.target = nil
+    Fly.owner = nil
+end)
+
+task.spawn(function()
+    while true do
+        RunService.Heartbeat:Wait()
+        local root = getRoot()
+        local target = Fly.target
+        if root and target and isAlive() then
+            local pos = root.Position
+            local delta = target - pos
+            local dist = delta.Magnitude
+            local speed = math.max(10, tonumber(Fly.speed) or 70)
+            local k = math.min(12, speed / math.max(dist, 0.01))
+            root.AssemblyLinearVelocity = delta * k
+            local flat = Vector3.new(delta.X, 0, delta.Z)
+            if flat.Magnitude > 0.2 then
+                pcall(function()
+                    root.CFrame = CFrame.lookAt(pos, pos + flat)
+                end)
+            end
+        end
+    end
+end)
+
+----------------------------------------------------------------------
+-- NHIỆM VỤ THEO GIAI ĐOẠN CẤP
+-- (tự nhận đúng nhiệm vụ của mốc cấp đang đứng, không phải 1 nhiệm vụ cố định)
+----------------------------------------------------------------------
+-- cands: tên nhiệm vụ (thử lần lượt, cái nào đúng thì giữ)
+local QuestStages = {
+    { lv = 0,    cands = { "BanditQuest1" },                              note = "Bandit" },
+    { lv = 10,   cands = { "MonkeyQuest1" },                              note = "Monkey" },
+    { lv = 15,   cands = { "MonkeyQuest2" },                              note = "Gorilla" },
+    { lv = 20,   cands = { "MonkeyQuest3" },                              note = "Gorilla King" },
+    { lv = 30,   cands = { "PirateQuest1" },                              note = "Pirate" },
+    { lv = 40,   cands = { "PirateQuest2" },                              note = "Brute" },
+    { lv = 55,   cands = { "PirateQuest3" },                              note = "Chef" },
+    { lv = 60,   cands = { "DesertQuest1" },                              note = "Desert Bandit" },
+    { lv = 75,   cands = { "DesertQuest2" },                              note = "Desert Officer" },
+    { lv = 90,   cands = { "FrostQuest1" },                               note = "Snow Bandit" },
+    { lv = 100,  cands = { "FrostQuest2" },                               note = "Snowman" },
+    { lv = 105,  cands = { "FrostQuest3" },                               note = "Yeti" },
+    { lv = 120,  cands = { "MarineQuest2", "MarineQuest1" },              note = "Chief Petty Officer" },
+    { lv = 130,  cands = { "MarineQuest3", "MarineQuest2" },              note = "Vice Admiral" },
+    { lv = 150,  cands = { "SkyQuest1" },                                 note = "Sky Bandit" },
+    { lv = 175,  cands = { "SkyQuest2" },                                 note = "Dark Master" },
+    { lv = 190,  cands = { "PrisonQuest1" },                              note = "Prisoner" },
+    { lv = 210,  cands = { "PrisonQuest2" },                              note = "Dangerous Prisoner" },
+    { lv = 225,  cands = { "PrisonQuest3" },                              note = "Ruthless Prisoner" },
+    { lv = 230,  cands = { "PrisonQuest4" },                              note = "Warden" },
+    { lv = 250,  cands = { "ColosseumQuest1" },                           note = "Toga Warrior" },
+    { lv = 275,  cands = { "ColosseumQuest2" },                           note = "Gladiator" },
+    { lv = 300,  cands = { "MagmaQuest1" },                               note = "Military Soldier" },
+    { lv = 325,  cands = { "MagmaQuest2" },                               note = "Military Spy" },
+    { lv = 350,  cands = { "MagmaQuest3" },                               note = "Magma General" },
+    { lv = 375,  cands = { "FishmanQuest1" },                             note = "Fishman Warrior" },
+    { lv = 400,  cands = { "FishmanQuest2" },                             note = "Fishman Commando" },
+    { lv = 425,  cands = { "FishmanQuest3" },                             note = "Fishman Lord" },
+    { lv = 450,  cands = { "SkyQuest3" },                                 note = "God's Guard" },
+    { lv = 475,  cands = { "SkyQuest4" },                                 note = "Shanda" },
+    { lv = 500,  cands = { "SkyQuest5" },                                 note = "Sky Warlord" },
+    { lv = 525,  cands = { "SkyQuest6" },                                 note = "Royal Squad" },
+    { lv = 550,  cands = { "SkyQuest7" },                                 note = "Royal Soldier" },
+    { lv = 575,  cands = { "SkyQuest8" },                                 note = "Lightning God" },
+    { lv = 625,  cands = { "FountainQuest1", "GalleyQuest1" },            note = "Galley Pirate" },
+    { lv = 650,  cands = { "FountainQuest2", "GalleyQuest2" },            note = "Galley Captain" },
+    { lv = 675,  cands = { "FountainQuest3", "GalleyQuest3" },            note = "Cyborg" },
+    { lv = 700,  cands = { "KingdomQuest1", "Area1Quest1" },              note = "Raider" },
+    { lv = 725,  cands = { "KingdomQuest2", "Area1Quest2" },              note = "Mercenary" },
+    { lv = 750,  cands = { "KingdomQuest3", "Area1Quest3" },              note = "Diamond" },
+    { lv = 775,  cands = { "KingdomQuest4", "Area2Quest1" },              note = "Swan Pirate" },
+    { lv = 800,  cands = { "KingdomQuest5", "Area2Quest2" },              note = "Factory Staff" },
+    { lv = 850,  cands = { "KingdomQuest6", "Area2Quest3" },              note = "Jeremy" },
+    { lv = 875,  cands = { "MarineQuest4", "MarineQuest3" },              note = "Marine Lieutenant" },
+    { lv = 900,  cands = { "MarineQuest5", "MarineQuest4" },              note = "Marine Captain" },
+    { lv = 925,  cands = { "MarineQuest6", "MarineQuest5" },              note = "Orbitus" },
+    { lv = 950,  cands = { "GraveyardQuest1" },                           note = "Zombie" },
+    { lv = 975,  cands = { "GraveyardQuest2" },                           note = "Vampire" },
+    { lv = 1000, cands = { "SnowQuest1" },                                note = "Snow Trooper" },
+    { lv = 1050, cands = { "SnowQuest2" },                                note = "Winter Warrior" },
+    { lv = 1100, cands = { "IceQuest1" },                                 note = "Lab Subordinate" },
+    { lv = 1125, cands = { "IceQuest2" },                                 note = "Horned Warrior" },
+    { lv = 1150, cands = { "IceQuest3" },                                 note = "Smoke Admiral" },
+    { lv = 1175, cands = { "FireQuest1" },                                note = "Magma Ninja" },
+    { lv = 1200, cands = { "FireQuest2" },                                note = "Lava Pirate" },
+    { lv = 1250, cands = { "CursedShipQuest1" },                          note = "Ship Deckhand" },
+    { lv = 1275, cands = { "CursedShipQuest2" },                          note = "Ship Engineer" },
+    { lv = 1300, cands = { "CursedShipQuest3" },                          note = "Ship Steward" },
+    { lv = 1325, cands = { "CursedShipQuest4" },                          note = "Ship Officer" },
+    { lv = 1350, cands = { "IceCastleQuest1", "IceQuest4" },              note = "Arctic Warrior" },
+    { lv = 1375, cands = { "IceCastleQuest2", "IceQuest5" },              note = "Snow Lurker" },
+    { lv = 1400, cands = { "IceCastleQuest3", "IceQuest6" },              note = "Awakened Ice Admiral" },
+    { lv = 1425, cands = { "ForgottenQuest1" },                           note = "Sea Soldier" },
+    { lv = 1450, cands = { "ForgottenQuest2" },                           note = "Water Fighter" },
+    { lv = 1475, cands = { "ForgottenQuest3" },                           note = "Tide Keeper" },
+    { lv = 1500, cands = { "PiratePortQuest1", "PortQuest1" },            note = "Pirate Millionaire" },
+    { lv = 1525, cands = { "PiratePortQuest2", "PortQuest2" },            note = "Pistol Billionaire" },
+    { lv = 1550, cands = { "PiratePortQuest3", "PortQuest3" },            note = "Stone" },
+    { lv = 1575, cands = { "DragonQuest1", "HydraQuest1" },               note = "Dragon Crew Warrior" },
+    { lv = 1600, cands = { "DragonQuest2", "HydraQuest2" },               note = "Dragon Crew Archer" },
+    { lv = 1625, cands = { "HydraQuest3" },                               note = "Hydra Enforcer" },
+    { lv = 1650, cands = { "HydraQuest4" },                               note = "Venomous Assailant" },
+    { lv = 1675, cands = { "HydraQuest5" },                               note = "Hydra Leader" },
+    { lv = 1700, cands = { "GreatTreeQuest1" },                           note = "Marine Commodore" },
+    { lv = 1725, cands = { "GreatTreeQuest2" },                           note = "Marine Rear Admiral" },
+    { lv = 1750, cands = { "GreatTreeQuest3" },                           note = "Kilo Admiral" },
+    { lv = 1775, cands = { "FloatingTurtleQuest1", "TurtleQuest1" },      note = "Fishman Raider" },
+    { lv = 1800, cands = { "FloatingTurtleQuest2", "TurtleQuest2" },      note = "Fishman Captain" },
+    { lv = 1825, cands = { "FloatingTurtleQuest3", "TurtleQuest3" },      note = "Forest Pirate" },
+    { lv = 1850, cands = { "FloatingTurtleQuest4", "TurtleQuest4" },      note = "Mythological Pirate" },
+    { lv = 1875, cands = { "FloatingTurtleQuest5", "TurtleQuest5" },      note = "Captain Elephant" },
+    { lv = 1900, cands = { "FloatingTurtleQuest6", "TurtleQuest6" },      note = "Jungle Pirate" },
+    { lv = 1925, cands = { "FloatingTurtleQuest7", "TurtleQuest7" },      note = "Musketeer Pirate" },
+    { lv = 1950, cands = { "FloatingTurtleQuest8", "TurtleQuest8" },      note = "Beautiful Pirate" },
+    { lv = 1975, cands = { "HauntedCastleQuest1", "CastleQuest1" },       note = "Reborn Skeleton" },
+    { lv = 2000, cands = { "HauntedCastleQuest2", "CastleQuest2" },       note = "Living Zombie" },
+    { lv = 2025, cands = { "HauntedCastleQuest3", "CastleQuest3" },       note = "Demonic Soul" },
+    { lv = 2050, cands = { "HauntedCastleQuest4", "CastleQuest4" },       note = "Possessed Mummy" },
+    { lv = 2075, cands = { "PeanutQuest1" },                              note = "Peanut Scout" },
+    { lv = 2100, cands = { "PeanutQuest2" },                              note = "Peanut President" },
+    { lv = 2125, cands = { "IceCreamQuest1" },                            note = "Ice Cream Chef" },
+    { lv = 2150, cands = { "IceCreamQuest2" },                            note = "Ice Cream Commander" },
+    { lv = 2175, cands = { "IceCreamQuest3" },                            note = "Cake Queen" },
+    { lv = 2200, cands = { "CakeQuest1" },                                note = "Cookie Crafter" },
+    { lv = 2225, cands = { "CakeQuest2" },                                note = "Cake Guard" },
+    { lv = 2250, cands = { "CakeQuest3" },                                note = "Baking Staff" },
+    { lv = 2275, cands = { "CakeQuest4" },                                note = "Head Baker" },
+    { lv = 2300, cands = { "ChocolateQuest1" },                           note = "Cocoa Warrior" },
+    { lv = 2325, cands = { "ChocolateQuest2" },                           note = "Chocolate Bar Battler" },
+    { lv = 2350, cands = { "ChocolateQuest3" },                           note = "Sweet Thief" },
+    { lv = 2375, cands = { "ChocolateQuest4" },                           note = "Candy Rebel" },
+    { lv = 2400, cands = { "CandyQuest1" },                               note = "Candy Pirate" },
+    { lv = 2425, cands = { "CandyQuest2" },                               note = "Snow Demon" },
+    { lv = 2450, cands = { "TikiQuest1" },                                note = "Isle Outlaw" },
+    { lv = 2475, cands = { "TikiQuest2" },                                note = "Island Boy" },
+    { lv = 2500, cands = { "TikiQuest3" },                                note = "Sun-kissed Warrior" },
+    { lv = 2525, cands = { "TikiQuest4" },                                note = "Isle Champion" },
+    { lv = 2550, cands = { "SeaLordQuest1", "CastleSeaQuest1" },          note = "Serpent Hunter" },
+    { lv = 2575, cands = { "SeaLordQuest2", "CastleSeaQuest2" },          note = "Skull Slayer" },
+    { lv = 2600, cands = { "SeaLordQuest3", "CastleSeaQuest3" },          note = "Reef Bandit" },
+    { lv = 2625, cands = { "SeaLordQuest4", "CastleSeaQuest4" },          note = "Coral Pirate" },
+    { lv = 2650, cands = { "SeaLordQuest5", "CastleSeaQuest5" },          note = "Sea Chanter" },
+    { lv = 2675, cands = { "SeaLordQuest6", "CastleSeaQuest6" },          note = "Ocean Prophet" },
+    { lv = 2700, cands = { "SeaLordQuest7", "CastleSeaQuest7" },          note = "High Disciple" },
+    { lv = 2725, cands = { "SeaLordQuest8", "CastleSeaQuest8" },          note = "Grand Devotee" },
+}
+
+local QuestState = {
+    idx = nil,
+    candIdx = 1,
+    activeName = nil,
+    lastCall = 0,
+    miss = 0,
+    text = "",
+}
+
+local QuestStatusLabel = nil
+
+local function stageIndexForLevel(lv)
+    local idx = 1
+    for i, st in ipairs(QuestStages) do
+        if lv >= st.lv then idx = i else break end
+    end
+    return idx
+end
+
+local function questCandidates(stage)
+    local ov = tostring(Config.QuestNameOverride or "")
+    if ov ~= "" then
+        local t = {}
+        for piece in string.gmatch(ov, "[^,%s]+") do t[#t + 1] = piece end
+        if #t > 0 then return t end
+    end
+    return stage.cands
+end
+
+local function readQuestText()
+    local pg = plr:FindFirstChild("PlayerGui")
+    if not pg then return "" end
+    local found, n = {}, 0
+    local function walk(inst, depth)
+        if depth > 7 or n > 3500 then return end
+        n = n + 1
+        if inst:IsA("TextLabel") then
+            local nm = string.lower(inst.Name)
+            if string.find(nm, "quest", 1, true) or string.find(nm, "mission", 1, true) or string.find(nm, "objective", 1, true) then
+                local txt = inst.Text
+                if type(txt) == "string" and #txt > 0 then found[#found + 1] = txt end
+            end
+        end
+        for _, ch in ipairs(inst:GetChildren()) do walk(ch, depth + 1) end
+    end
+    local mainUi = pg:FindFirstChild("Main")
+    walk(mainUi or pg, 0)
+    return table.concat(found, " | ")
+end
+
+local function questTick(force)
+    local now = os.clock()
+    local delay = math.max(1, tonumber(Config.QuestPollDelay) or 4)
+    if not force and now - QuestState.lastCall < delay then return end
+    QuestState.lastCall = now
+    local lv = getLevel() or 0
+    local idx = stageIndexForLevel(lv)
+    local stage = QuestStages[idx]
+    if not stage then return end
+    local cands = questCandidates(stage)
+    local manualNow = tostring(Config.QuestNameOverride or "")
+    if QuestState.idx ~= idx or (manualNow ~= "" and QuestState.activeName ~= manualNow) then
+        QuestState.idx = idx
+        QuestState.candIdx = 1
+        QuestState.activeName = cands[1]
+    end
+    if not QuestState.activeName then
+        QuestState.activeName = cands[QuestState.candIdx] or cands[1]
+    end
+    local triedName = QuestState.activeName
+    invoke("StartQuest", triedName, 1)
+    task.delay(0.7, function()
+        local txt = readQuestText()
+        QuestState.text = txt
+        local manual = tostring(Config.QuestNameOverride or "")
+        if #txt == 0 and manual == "" and #cands > 1 then
+            QuestState.miss = QuestState.miss + 1
+            if QuestState.miss >= 2 then
+                QuestState.miss = 0
+                QuestState.candIdx = (QuestState.candIdx % #cands) + 1
+                QuestState.activeName = cands[QuestState.candIdx]
+            end
+        elseif #txt > 0 then
+            QuestState.miss = 0
+        end
+        if QuestStatusLabel then
+            local s = QuestStages[QuestState.idx]
+            QuestStatusLabel.Text = string.format(
+                "Cấp %d → mốc %d (%s) | đang dùng: %s",
+                math.floor(getLevel() or 0),
+                s and s.lv or 0,
+                s and s.note or "?",
+                tostring(QuestState.activeName)
+            )
+        end
+    end)
+end
+
 -- WORLD SCAN (một lần quét dùng cho ESP + farm cho nhẹ)
 ----------------------------------------------------------------------
 local World = {
@@ -401,7 +700,11 @@ local function scanWorld()
                     if string.find(nm, "berry", 1, true) then
                         push(w.berries, v)
                     end
-                    if string.find(nm, "chest", 1, true) then
+                    if (string.find(nm, "chest", 1, true) or string.find(nm, "treasure", 1, true)
+                        or string.find(nm, "beli", 1, true) or string.find(nm, "money", 1, true))
+                        and not string.find(nm, "shop", 1, true)
+                        and not string.find(nm, "dealer", 1, true)
+                        and not string.find(nm, "npc", 1, true) then
                         push(w.chests, v)
                     end
                     if string.find(nm, "flower", 1, true) then
@@ -481,14 +784,31 @@ local main = new("Frame", {
 })
 new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = main })
 
+local mainScale = new("UIScale", { Scale = 1, Parent = main })
+local menuOpen = true
+
 local function openMenu()
+    menuOpen = true
     main.Visible = true
     iconGui.Enabled = false
+    mainScale.Scale = 0.84
+    main.BackgroundTransparency = 0.5
+    TweenService:Create(mainScale, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+    TweenService:Create(main, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 0 }):Play()
 end
 
 local function closeMenu()
-    main.Visible = false
+    menuOpen = false
+    TweenService:Create(mainScale, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.82 }):Play()
+    TweenService:Create(main, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 0.55 }):Play()
     iconGui.Enabled = true
+    task.delay(0.17, function()
+        if not menuOpen then
+            main.Visible = false
+            mainScale.Scale = 1
+            main.BackgroundTransparency = 0
+        end
+    end)
 end
 
 local header = new("Frame", {
@@ -500,7 +820,7 @@ local header = new("Frame", {
 })
 new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = header })
 
-new("TextLabel", {
+local titleLabel = new("TextLabel", {
     Name = "Title",
     Size = UDim2.new(0, 110, 1, 0),
     Position = UDim2.new(0, 12, 0, 0),
@@ -540,6 +860,12 @@ local closeBtn = new("TextButton", {
 })
 closeBtn.MouseButton1Click:Connect(function()
     closeMenu()
+end)
+closeBtn.MouseEnter:Connect(function()
+    TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(140, 45, 45) }):Play()
+end)
+closeBtn.MouseLeave:Connect(function()
+    TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(60, 30, 30) }):Play()
 end)
 
 -- kéo cửa sổ
@@ -585,7 +911,12 @@ local iconBtn = new("TextButton", {
     Parent = iconGui,
 })
 new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = iconBtn })
-new("UIStroke", { Color = Color3.fromRGB(255, 220, 100), Thickness = 1.5, Parent = iconBtn })
+local iconStroke = new("UIStroke", {
+    Color = Color3.fromRGB(255, 220, 100),
+    Thickness = 1.5,
+    Transparency = 0,
+    Parent = iconBtn,
+})
 
 do
     local dragging, dragStart, startPos, moved = false, nil, nil, false
@@ -631,6 +962,7 @@ new("UICorner", { CornerRadius = UDim.new(0, 8), Parent = sidebar })
 
 local content = new("Frame", {
     Name = "Content",
+    ClipsDescendants = true,
     Size = UDim2.new(1, -154, 1, -42),
     Position = UDim2.new(0, 146, 0, 40),
     BackgroundColor3 = Color3.fromRGB(24, 24, 32),
@@ -690,7 +1022,29 @@ local function makePage(name, order)
             p.Visible = (n == name)
         end
         for n, t in pairs(tabs) do
-            t.BackgroundColor3 = (n == name) and Color3.fromRGB(70, 60, 20) or Color3.fromRGB(34, 34, 44)
+            local on = (n == name)
+            TweenService:Create(t, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                BackgroundColor3 = on and Color3.fromRGB(72, 60, 20) or Color3.fromRGB(34, 34, 44),
+                TextColor3 = on and Color3.fromRGB(255, 220, 120) or Color3.fromRGB(235, 235, 235),
+            }):Play()
+        end
+        local page = pages[name]
+        if page then
+            page.Position = UDim2.new(0, 12, 0, 0)
+            TweenService:Create(page, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Position = UDim2.new(0, 0, 0, 0),
+            }):Play()
+        end
+    end)
+
+    tab.MouseEnter:Connect(function()
+        if tabs[name] and tab.BackgroundColor3 ~= Color3.fromRGB(72, 60, 20) then
+            TweenService:Create(tab, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(44, 44, 58) }):Play()
+        end
+    end)
+    tab.MouseLeave:Connect(function()
+        if pages[name] and not pages[name].Visible then
+            TweenService:Create(tab, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(34, 34, 44) }):Play()
         end
     end)
 
@@ -708,6 +1062,7 @@ local pageMisc = makePage("Khác", 6)
 local pageRaid = makePage("Raid", 7)
 local pageRace = makePage("Tộc", 8)
 local pageCombat = makePage("Combat", 9)
+local pageCode = makePage("Code", 10)
 
 -- Toggle row
 local toggleButtons = {}
@@ -717,8 +1072,21 @@ local function setToggle(key, value)
     Config[key] = value
     local b = toggleButtons[key]
     if b then
-        b.Text = value and "ON" or "OFF"
-        b.BackgroundColor3 = value and Color3.fromRGB(70, 140, 70) or Color3.fromRGB(60, 60, 70)
+        local on = value and true or false
+        local dot = b:FindFirstChild("Dot")
+        TweenService:Create(b, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundColor3 = on and Color3.fromRGB(58, 150, 92) or Color3.fromRGB(52, 52, 64),
+        }):Play()
+        if dot then
+            TweenService:Create(dot, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+                Position = on and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9),
+                BackgroundColor3 = on and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(180, 180, 195),
+            }):Play()
+        end
+        if b:FindFirstChild("State") then
+            b.State.Text = on and "ON" or "OFF"
+            b.State.TextColor3 = on and Color3.fromRGB(220, 255, 230) or Color3.fromRGB(150, 150, 165)
+        end
     end
     if onToggle[key] then
         pcall(onToggle[key], value)
@@ -747,18 +1115,33 @@ local function addToggle(page, text, key)
     local btn = new("TextButton", {
         Size = UDim2.new(0, 54, 0, 24),
         Position = UDim2.new(1, -62, 0.5, -12),
-        BackgroundColor3 = Color3.fromRGB(60, 60, 70),
+        BackgroundColor3 = Config[key] and Color3.fromRGB(58, 150, 92) or Color3.fromRGB(52, 52, 64),
         BorderSizePixel = 0,
-        Text = Config[key] and "ON" or "OFF",
-        TextColor3 = Color3.fromRGB(255, 255, 255),
-        Font = Enum.Font.GothamBold,
-        TextSize = 12,
+        Text = "",
+        AutoButtonColor = false,
         Parent = row,
     })
-    new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = btn })
-    if Config[key] then
-        btn.BackgroundColor3 = Color3.fromRGB(70, 140, 70)
-    end
+    new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = btn })
+    local dot = new("Frame", {
+        Name = "Dot",
+        Size = UDim2.new(0, 18, 0, 18),
+        Position = Config[key] and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9),
+        BackgroundColor3 = Config[key] and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(180, 180, 195),
+        BorderSizePixel = 0,
+        Parent = btn,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = dot })
+    local stateLbl = new("TextLabel", {
+        Name = "State",
+        Size = UDim2.new(0, 26, 1, 0),
+        Position = UDim2.new(0, 3, 0, 0),
+        BackgroundTransparency = 1,
+        Text = Config[key] and "ON" or "OFF",
+        TextColor3 = Config[key] and Color3.fromRGB(220, 255, 230) or Color3.fromRGB(150, 150, 165),
+        Font = Enum.Font.GothamBold,
+        TextSize = 9,
+        Parent = btn,
+    })
     toggleButtons[key] = btn
     btn.MouseButton1Click:Connect(function()
         setToggle(key, not Config[key])
@@ -782,7 +1165,43 @@ local function addButton(page, text, fn)
     btn.MouseButton1Click:Connect(function()
         pcall(fn)
     end)
+    btn.MouseEnter:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.12), {
+            BackgroundColor3 = Color3.fromRGB(72, 72, 100),
+            Size = UDim2.new(1, -12, 0, 32),
+        }):Play()
+    end)
+    btn.MouseLeave:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.12), {
+            BackgroundColor3 = Color3.fromRGB(50, 50, 70),
+            Size = UDim2.new(1, -16, 0, 32),
+        }):Play()
+    end)
     return btn
+end
+
+-- Label (hiển thị trạng thái)
+local function addLabel(page, text)
+    local row = new("Frame", {
+        Size = UDim2.new(1, -16, 0, 30),
+        BackgroundColor3 = Color3.fromRGB(26, 26, 36),
+        BorderSizePixel = 0,
+        Parent = page,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = row })
+    local lbl = new("TextLabel", {
+        Size = UDim2.new(1, -14, 1, 0),
+        Position = UDim2.new(0, 8, 0, 0),
+        BackgroundTransparency = 1,
+        Text = text,
+        TextColor3 = Color3.fromRGB(190, 205, 225),
+        Font = Enum.Font.Gotham,
+        TextSize = 11,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = row,
+    })
+    return lbl
 end
 
 -- TextBox row
@@ -837,23 +1256,37 @@ addToggle(pageFarm, "Auto Berry (tự đi hốt berry)", "AutoBerry")
 addTextBox(pageFarm, "Bán kính berry", Config.BerryRadius, function(t) Config.BerryRadius = tonumber(t) or 500 end)
 addToggle(pageFarm, "Chống AFK", "AntiAFK")
 addToggle(pageFarm, "Đánh nhanh (Fast Attack)", "FastAttack")
-addToggle(pageFarm, "Farm LV (tự cày cấp, max 3000)", "FarmLevel")
-addTextBox(pageFarm, "Cấp tối đa (tối đa 3000)", Config.MaxLevel, function(t)
-    Config.MaxLevel = math.min(3000, math.max(1, tonumber(t) or 3000))
+addToggle(pageFarm, "Farm LV (tự cày cấp, max 2800)", "FarmLevel")
+addTextBox(pageFarm, "Cấp tối đa (tối đa 2800)", Config.MaxLevel, function(t)
+    Config.MaxLevel = math.min(2800, math.max(1, tonumber(t) or 2800))
+end)
+local farmStatus = addLabel(pageFarm, "Farm LV: tắt")
+addToggle(pageFarm, "Bay khi farm (treo trên không)", "FarmHover")
+addTextBox(pageFarm, "Độ cao bay khi farm (studs, 4-5)", Config.FlyHeight, function(t)
+    Config.FlyHeight = math.max(0, math.min(30, tonumber(t) or 5))
+end)
+addTextBox(pageFarm, "Tốc độ bay", Config.FlySpeed, function(t)
+    Config.FlySpeed = math.max(10, math.min(300, tonumber(t) or 70))
+end)
+addTextBox(pageFarm, "Tốc độ bay khi nhặt rương", Config.ChestFlySpeed, function(t)
+    Config.ChestFlySpeed = math.max(10, math.min(400, tonumber(t) or 95))
 end)
 
 -- Quest
-addToggle(pageQuest, "Auto Quest (tự nhận / trả nhiệm vụ)", "AutoQuest")
-addTextBox(pageQuest, "Tên nhiệm vụ", Config.QuestName, function(t) Config.QuestName = t end)
-addTextBox(pageQuest, "Cấp nhiệm vụ", Config.QuestLevel, function(t) Config.QuestLevel = tonumber(t) or 1 end)
-addButton(pageQuest, "Nhận nhiệm vụ ngay", function()
-    invoke("StartQuest", Config.QuestName, Config.QuestLevel)
+addToggle(pageQuest, "Auto Quest theo giai đoạn cấp", "QuestAutoStage")
+addToggle(pageQuest, "Auto Quest (bật/tắt chung)", "AutoQuest")
+addTextBox(pageQuest, "Ghi đè tên nhiệm vụ (trống = tự chọn theo cấp)", Config.QuestNameOverride, function(t)
+    Config.QuestNameOverride = tostring(t or "")
 end)
-addButton(pageQuest, "Trả nhiệm vụ ngay", function()
-    invoke("CompleteQuest")
+QuestStatusLabel = addLabel(pageQuest, "Chưa đọc được cấp — đang chờ...")
+addButton(pageQuest, "Nhận / trả nhiệm vụ ngay", function()
+    questTick(true)
 end)
-addButton(pageQuest, "Bỏ nhiệm vụ hiện tại", function()
-    invoke("AbandonQuest")
+addButton(pageQuest, "Đọc lại nhiệm vụ đang có", function()
+    local txt = readQuestText()
+    if QuestStatusLabel then
+        QuestStatusLabel.Text = (#txt > 0) and ("Nhiệm vụ: " .. tostring(txt)) or "Chưa thấy nhiệm vụ nào đang chạy."
+    end
 end)
 
 -- Fruit
@@ -1047,6 +1480,332 @@ addToggle(pageCombat, "Auto bấm chiêu (Z X C V)", "AutoSkill")
 addTextBox(pageCombat, "Nhịp bấm chiêu (giây)", Config.SkillDelay, function(t) Config.SkillDelay = tonumber(t) or 0.35 end)
 addToggle(pageCombat, "Auto Bounty (bay tới người chơi + đánh)", "AutoBounty")
 
+----------------------------------------------------------------------
+-- Code Blox Fruits: danh sách + tự nhận
+----------------------------------------------------------------------
+local CODE_FILE = "KhacPhuCodes.txt"
+local redeemedCodes = {}
+do
+    local ok, data = pcall(function() return readfile(CODE_FILE) end)
+    if ok and type(data) == "string" then
+        for line in string.gmatch(data, "[^\r\n]+") do
+            local c = string.upper((line:gsub("[%s\"'`,]", "")))
+            if c ~= "" then redeemedCodes[c] = true end
+        end
+    end
+end
+
+local function markRedeemed(code)
+    redeemedCodes[string.upper(code)] = true
+    local list = {}
+    for c in pairs(redeemedCodes) do table.insert(list, c) end
+    table.sort(list)
+    pcall(function() writefile(CODE_FILE, table.concat(list, "\n")) end)
+end
+
+local CODE_GROUPS = {
+    { title = "x2 EXP", items = {
+        { "EASTEREXP",            "20 phút x2 EXP" },
+        { "SUB2GAMERROBOT_EXP1",  "30 phút x2 EXP" },
+        { "Sub2Fer999",           "20 phút x2 EXP" },
+        { "Sub2OfficialNoobie",   "20 phút x2 EXP" },
+        { "SUB2CAPTAINMAUI",      "20 phút x2 EXP" },
+        { "Enyu_is_Pro",          "20 phút x2 EXP" },
+        { "Starcodeheo",          "20 phút x2 EXP" },
+        { "Magicbus",             "20 phút x2 EXP" },
+        { "JCWK",                 "20 phút x2 EXP" },
+        { "kittgaming",           "20 phút x2 EXP" },
+        { "Bluxxy",               "20 phút x2 EXP" },
+        { "Sub2Daigrock",         "20 phút x2 EXP" },
+        { "Axiore",               "20 phút x2 EXP" },
+        { "Sub2NoobMaster123",    "20 phút x2 EXP" },
+        { "StrawHatMaine",        "20 phút x2 EXP" },
+        { "TantaiGaming",         "20 phút x2 EXP" },
+        { "TheGreatAce",          "20 phút x2 EXP" },
+    } },
+    { title = "Beli / danh hiệu", items = {
+        { "fudd10_v2", "2 Beli" },
+        { "Fudd10",    "1 Beli" },
+        { "Bignews",   "danh hiệu Big News" },
+        { "CHANDLER",  "$0 Beli" },
+    } },
+    { title = "Reset chỉ số", items = {
+        { "KITT_RESET",             "reset chỉ số miễn phí" },
+        { "Sub2UncleKizaru",        "reset chỉ số miễn phí" },
+        { "SUB2GAMERROBOT_RESET1",  "reset chỉ số miễn phí" },
+    } },
+    { title = "Trái ác quỷ", items = {
+        { "2DIEMAUAKSID",  "trái Pika" },
+        { "BINZINCHAUBU49", "trái Venom" },
+        { "HOMELESS",      "trái Dragon" },
+        { "EDAZIMEFIN34",  "trái Human" },
+    } },
+}
+
+local allCodes = {}
+for _, g in ipairs(CODE_GROUPS) do
+    for _, it in ipairs(g.items) do table.insert(allCodes, it) end
+end
+
+local function getRemotes()
+    local rs = game:GetService("ReplicatedStorage")
+    return rs and rs:FindFirstChild("Remotes")
+end
+
+-- mỗi bản Blox Fruits đặt tên remote hơi khác, thử lần lượt
+local function redeemOne(code)
+    local remotes = getRemotes()
+    if not remotes then return false, "Không tìm thấy Remotes" end
+
+    local direct = remotes:FindFirstChild("RedeemCode")
+    if direct and direct:IsA("RemoteFunction") then
+        local ok, res = pcall(function() return direct:InvokeServer(code) end)
+        if ok then return true, tostring(res) end
+    end
+
+    local commF = remotes:FindFirstChild("CommF_")
+    if commF and commF:IsA("RemoteFunction") then
+        local variants = {
+            { "RedeemCode", code },
+            { "Redeem", code },
+            { "redeem", code },
+        }
+        for _, args in ipairs(variants) do
+            local ok, res = pcall(function() return commF:InvokeServer(table.unpack(args)) end)
+            if ok then return true, tostring(res) end
+        end
+    end
+
+    -- bản khác có thể đặt tên remote khác, quét mọi remote có chữ "redeem"
+    local scanned, fireScanned = pcall(function()
+        for _, obj in ipairs(remotes:GetDescendants()) do
+            if string.find(string.lower(obj.Name), "redeem", 1, true) then
+                if obj:IsA("RemoteFunction") then
+                    local ok = pcall(function() return obj:InvokeServer(code) end)
+                    if ok then return true end
+                elseif obj:IsA("RemoteEvent") then
+                    local ok = pcall(function() return obj:FireServer(code) end)
+                    if ok then return true end
+                end
+            end
+        end
+    end)
+    if scanned and fireScanned then return true, "remote ẩn" end
+
+    return false, "Không gọi được remote nhận code"
+end
+
+local codeRows = {}
+local codeNotes = {}
+local codeBusy = false
+
+local function paintCodeRow(code)
+    local row = codeRows[string.upper(code)]
+    if not row then return end
+    if redeemedCodes[string.upper(code)] then
+        row.BackgroundColor3 = Color3.fromRGB(38, 62, 46)
+        row.TextColor3 = Color3.fromRGB(160, 220, 175)
+    else
+        row.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+        row.TextColor3 = Color3.fromRGB(240, 240, 240)
+    end
+end
+
+local function addCodeRow(page, code, note)
+    local taken = redeemedCodes[string.upper(code)]
+    local btn = new("TextButton", {
+        Size = UDim2.new(1, -16, 0, 27),
+        BackgroundColor3 = taken and Color3.fromRGB(38, 62, 46) or Color3.fromRGB(50, 50, 70),
+        BorderSizePixel = 0,
+        Text = (taken and "✓ " or "") .. code .. "   ·   " .. note,
+        TextColor3 = taken and Color3.fromRGB(160, 220, 175) or Color3.fromRGB(240, 240, 240),
+        Font = Enum.Font.Gotham,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = page,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 5), Parent = btn })
+    new("UIPadding", { PaddingLeft = UDim.new(0, 8), Parent = btn })
+    codeRows[string.upper(code)] = btn
+    codeNotes[string.upper(code)] = note
+    btn.MouseButton1Click:Connect(function()
+        btn.Text = "… " .. code
+        local ok, msg = redeemOne(code)
+        if ok then
+            markRedeemed(code)
+            btn.Text = "✓ " .. code .. "   ·   " .. note
+            paintCodeRow(code)
+        else
+            btn.Text = code .. "   ·   " .. note
+            btn.TextColor3 = Color3.fromRGB(255, 165, 165)
+            task.delay(2, function()
+                if btn.Parent then paintCodeRow(code) end
+            end)
+        end
+    end)
+    btn.MouseEnter:Connect(function()
+        if not redeemedCodes[string.upper(code)] then
+            btn.BackgroundColor3 = Color3.fromRGB(72, 72, 100)
+        end
+    end)
+    btn.MouseLeave:Connect(function() paintCodeRow(code) end)
+    return btn
+end
+
+local redeemStatus = addLabel(pageCode, "")
+local function refreshRedeemStatus()
+    local left = 0
+    for _, it in ipairs(allCodes) do
+        if not redeemedCodes[string.upper(it[1])] then left = left + 1 end
+    end
+    redeemStatus.Text = string.format("Tổng %d code · còn %d chưa nhận", #allCodes, left)
+    redeemStatus.TextColor3 = Color3.fromRGB(190, 205, 225)
+end
+refreshRedeemStatus()
+
+local function redeemMany(list, title)
+    if codeBusy then
+        redeemStatus.Text = "Đang chạy, đợi xong đã…"
+        return
+    end
+    codeBusy = true
+    task.spawn(function()
+        local total, success, skipped, failed = 0, 0, 0, 0
+        for _ in ipairs(list) do total = total + 1 end
+        for i, it in ipairs(list) do
+            local code = it[1]
+            if redeemedCodes[string.upper(code)] then
+                skipped = skipped + 1
+            else
+                redeemStatus.Text = string.format("%s: %s (%d/%d)", title, code, i, total)
+                local ok = redeemOne(code)
+                if ok then
+                    success = success + 1
+                    markRedeemed(code)
+                    local row = codeRows[string.upper(code)]
+                    if row then
+                        row.Text = "✓ " .. code
+                        paintCodeRow(code)
+                    end
+                else
+                    failed = failed + 1
+                end
+                task.wait(0.6)
+            end
+        end
+        redeemStatus.Text = string.format("Xong: %d/%d · bỏ qua %d · lỗi %d", success, total, skipped, failed)
+        redeemStatus.TextColor3 = success > 0 and Color3.fromRGB(150, 235, 170) or Color3.fromRGB(255, 210, 150)
+        refreshRedeemStatus()
+        codeBusy = false
+    end)
+end
+
+addButton(pageCode, "Nhận tất cả code (" .. tostring(#allCodes) .. ")", function()
+    redeemMany(allCodes, "Đang nhận")
+end)
+
+for _, g in ipairs(CODE_GROUPS) do
+    local head = addLabel(pageCode, "")
+    head.Text = "— " .. g.title .. " —"
+    head.TextColor3 = Color3.fromRGB(255, 215, 130)
+    for _, it in ipairs(g.items) do
+        addCodeRow(pageCode, it[1], it[2])
+    end
+end
+
+addButton(pageCode, "Xoá lịch sử đã nhận", function()
+    redeemedCodes = {}
+    pcall(function() writefile(CODE_FILE, "") end)
+    for code in pairs(codeRows) do
+        local row = codeRows[code]
+        if row and row.Parent then
+            row.Text = code .. "   ·   " .. (codeNotes[code] or "")
+            row.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+            row.TextColor3 = Color3.fromRGB(240, 240, 240)
+        end
+    end
+    refreshRedeemStatus()
+    redeemStatus.Text = "Đã xoá lịch sử, có thể thử lại các code."
+end)
+
+-- Code: dán / nhập code bất kỳ rồi chạy
+local codeStatus = addLabel(pageCode, "Dán code vào ô bên dưới rồi bấm Chạy.")
+local codeBox = new("TextBox", {
+    Size = UDim2.new(1, -16, 0, 200),
+    BackgroundColor3 = Color3.fromRGB(14, 14, 20),
+    BorderSizePixel = 0,
+    Text = "",
+    PlaceholderText = "-- dán code Lua vào đây\nprint('hello')",
+    TextColor3 = Color3.fromRGB(225, 235, 245),
+    PlaceholderColor3 = Color3.fromRGB(110, 110, 130),
+    Font = Enum.Font.Code,
+    TextSize = 12,
+    TextWrapped = true,
+    MultiLine = true,
+    ClearTextOnFocus = false,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    Parent = pageCode,
+})
+new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = codeBox })
+new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingTop = UDim.new(0, 4), Parent = codeBox })
+
+local function execCode(src)
+    if type(src) ~= "string" or src == "" then return false, "Code trống" end
+    local loader = rawget(_G, "loadstring") or loadstring
+    if type(loader) ~= "function" then return false, "Môi trường này không có loadstring" end
+    local fn, err = loader(src, "KhacPhuPasted")
+    if type(fn) ~= "function" then return false, tostring(err) end
+    local ok, err2 = pcall(fn)
+    return ok, tostring(err2 or "OK")
+end
+
+addButton(pageCode, "Chạy code", function()
+    local ok, msg = execCode(codeBox.Text)
+    codeStatus.Text = (ok and "Chạy xong: " or "Lỗi: ") .. tostring(msg)
+    codeStatus.TextColor3 = ok and Color3.fromRGB(150, 235, 170) or Color3.fromRGB(255, 150, 150)
+end)
+addButton(pageCode, "Dán từ clipboard", function()
+    local ok, txt = pcall(function() return getclipboard() end)
+    if ok and type(txt) == "string" then
+        codeBox.Text = txt
+        codeStatus.Text = "Đã dán " .. tostring(#txt) .. " ký tự."
+    else
+        codeStatus.Text = "Không đọc được clipboard trên executor này."
+    end
+end)
+addButton(pageCode, "Xoá ô code", function()
+    codeBox.Text = ""
+    codeStatus.Text = "Đã xoá."
+end)
+
+-- Hiệu ứng: tiêu đề chạy màu + icon phập phồng
+local titleGrad = new("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0.0, Color3.fromRGB(255, 225, 120)),
+        ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 150, 90)),
+        ColorSequenceKeypoint.new(0.7, Color3.fromRGB(150, 205, 255)),
+        ColorSequenceKeypoint.new(1.0, Color3.fromRGB(255, 225, 120)),
+    }),
+    Parent = titleLabel,
+})
+task.spawn(function()
+    while true do
+        for i = 0, 1, 0.05 do
+            titleGrad.Offset = Vector2.new(i, 0)
+            task.wait(0.04)
+        end
+    end
+end)
+task.spawn(function()
+    while true do
+        TweenService:Create(iconStroke, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.75 }):Play()
+        task.wait(1.2)
+        TweenService:Create(iconStroke, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0 }):Play()
+        task.wait(1.2)
+    end
+end)
+
 -- hiển thị tab đầu tiên
 tabs["Farm"].BackgroundColor3 = Color3.fromRGB(70, 60, 20)
 pages["Farm"].Visible = true
@@ -1219,7 +1978,7 @@ task.spawn(function()
     end
 end)
 
--- Auto Farm
+-- Auto Farm (bay tới quái rồi treo lơ lửng trên đầu, không dịch chuyển tức thời)
 task.spawn(function()
     while true do
         task.wait(math.max(0.05, tonumber(Config.FarmDelay) or 0.25))
@@ -1227,12 +1986,20 @@ task.spawn(function()
             local enemy = findNearestEnemy(Config.FarmFilter)
             if enemy then
                 local eRoot = enemy:FindFirstChild("HumanoidRootPart")
-                local root = getRoot()
-                if eRoot and root then
-                    root.CFrame = eRoot.CFrame * CFrame.new(0, 0, 3.5)
+                if eRoot then
+                    if Config.FarmHover then
+                        local h = math.max(0, tonumber(Config.FlyHeight) or 5)
+                        flySet("farm", eRoot.Position + Vector3.new(0, h, 0), Config.FlySpeed)
+                    else
+                        flySet("farm", eRoot.Position + Vector3.new(0, 0, 3.5), Config.FlySpeed)
+                    end
                     attack()
                 end
+            else
+                flyClear("farm")
             end
+        else
+            flyClear("farm")
         end
     end
 end)
@@ -1247,20 +2014,68 @@ task.spawn(function()
     end
 end)
 
--- Auto Chest
+-- Auto Chest / Beli: bay khắp server nhặt liên tục (không đứng im một chỗ)
+local chestCooldown = {}
 task.spawn(function()
+    local lastClean = 0
     while true do
-        task.wait(0.5)
-        if Config.AutoChest and isAlive() then
-            local c = nearestInList(World.chests, Config.ChestRadius or 500)
-            if c then
-                local p = getPosOf(c)
-                if p then
-                    tpTo(p + Vector3.new(0, 3, 0))
-                    task.wait(0.15)
-                    touchAllOf(c)
+        task.wait(math.max(0.05, tonumber(Config.ChestDelay) or 0.1))
+        local now = os.clock()
+        if now - lastClean > 30 then
+            lastClean = now
+            for k, t in pairs(chestCooldown) do
+                if now >= t then chestCooldown[k] = nil end
+            end
+        end
+        if Config.AutoChest and isAlive() and not flyOwnerIs("farm") then
+            local root = getRoot()
+            local target, tdist = nil, math.huge
+            if root then
+                for _, c in ipairs(World.chests) do
+                    if c and c.Parent and (chestCooldown[c] == nil) and isPickup(c) then
+                        local p = getPosOf(c)
+                        if p then
+                            local d = (p - root.Position).Magnitude
+                            if d < tdist then target, tdist = c, d end
+                        end
+                    end
                 end
             end
+            if target then
+                local p = getPosOf(target)
+                if p then
+                    flySet("chest", p + Vector3.new(0, 2.5, 0), Config.ChestFlySpeed)
+                    if tdist < 9 then
+                        touchAllOf(target)
+                        pcall(function()
+                            for _, d in ipairs(target:GetDescendants()) do
+                                if d:IsA("ProximityPrompt") then
+                                    fireproximityprompt(d)
+                                elseif d:IsA("ClickDetector") then
+                                    fireclickdetector(d)
+                                end
+                            end
+                        end)
+                        chestCooldown[target] = now + 8
+                    end
+                end
+            elseif #World.chests > 0 then
+                -- hết rương đang mở: bay tuần các điểm đã quét để dò tiếp
+                local i = (math.floor(now / 4) % #World.chests) + 1
+                local p = getPosOf(World.chests[i])
+                if p then
+                    flySet("chest", p + Vector3.new(0, 8, 0), Config.ChestFlySpeed)
+                end
+            elseif #World.islands > 0 then
+                -- chưa thấy rương: bay vòng qua các đảo đã quét để tìm
+                local i = (math.floor(now / 6) % #World.islands) + 1
+                local p = getPosOf(World.islands[i])
+                if p then
+                    flySet("chest", p + Vector3.new(0, 20, 0), Config.ChestFlySpeed)
+                end
+            end
+        elseif flyOwnerIs("chest") then
+            flyClear("chest")
         end
     end
 end)
@@ -1301,18 +2116,13 @@ task.spawn(function()
     end
 end)
 
--- Auto Quest
+-- Auto Quest theo mốc cấp (tự đổi nhiệm vụ khi lên giai đoạn mới)
 task.spawn(function()
     while true do
-        task.wait(1.5)
-        if Config.AutoQuest and isAlive() then
+        task.wait(1)
+        if (Config.AutoQuest or Config.QuestAutoStage) and isAlive() then
             pcall(function()
-                local q = invoke("GetCurrentQuest")
-                if q == nil or q == "" then
-                    invoke("StartQuest", Config.QuestName, Config.QuestLevel)
-                else
-                    invoke("CompleteQuest")
-                end
+                questTick(false)
             end)
         end
     end
@@ -1525,26 +2335,41 @@ task.spawn(function()
     end
 end)
 
--- Farm LV: tự bật AutoFarm + AutoQuest, tự tắt khi đạt cấp tối đa (max 3000)
+-- Farm LV: tự bật AutoFarm + AutoQuest theo mốc cấp, tự tắt khi đạt cấp tối đa (max 2800)
 local farmLvSaved = nil
 task.spawn(function()
     while true do
         task.wait(1)
         if Config.FarmLevel then
             if not farmLvSaved then
-                farmLvSaved = { AutoFarm = Config.AutoFarm, AutoQuest = Config.AutoQuest }
+                farmLvSaved = { AutoFarm = Config.AutoFarm, AutoQuest = Config.AutoQuest, QuestAutoStage = Config.QuestAutoStage }
                 if not Config.AutoFarm then setToggle("AutoFarm", true) end
                 if not Config.AutoQuest then setToggle("AutoQuest", true) end
+                if not Config.QuestAutoStage then setToggle("QuestAutoStage", true) end
             end
             local lv = getLevel()
-            local maxLv = math.min(3000, tonumber(Config.MaxLevel) or 3000)
+            local maxLv = math.min(2800, tonumber(Config.MaxLevel) or 2800)
+            if farmStatus then
+                local st = QuestStages[QuestState.idx or 1]
+                farmStatus.Text = string.format(
+                    "Farm LV: %s / %s | bay %s studs | mốc %s (%s) | nhiệm vụ: %s",
+                    lv and tostring(math.floor(lv)) or "?",
+                    tostring(maxLv),
+                    tostring(Config.FlyHeight),
+                    st and tostring(st.lv) or "?",
+                    st and st.note or "?",
+                    tostring(QuestState.activeName or "-")
+                )
+            end
             if lv and lv >= maxLv then
                 setToggle("FarmLevel", false)
                 warn("[KhacPhu Hub] Đã đạt cấp " .. tostring(lv) .. " (max " .. tostring(maxLv) .. ") — tự tắt Farm LV.")
             end
         elseif farmLvSaved then
+            if farmStatus then farmStatus.Text = "Farm LV: tắt" end
             if not farmLvSaved.AutoFarm then setToggle("AutoFarm", false) end
             if not farmLvSaved.AutoQuest then setToggle("AutoQuest", false) end
+            if farmLvSaved.QuestAutoStage == false then setToggle("QuestAutoStage", false) end
             farmLvSaved = nil
         end
     end
