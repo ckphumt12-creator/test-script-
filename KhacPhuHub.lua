@@ -11,6 +11,9 @@
              farm bay lơ lửng 4-5 studs (không dịch chuyển tức thời),
              Auto Chest bay khắp server nhặt Beli liên tục,
              tab Code có sẵn danh sách code Blox Fruits để nhận + ô dán code bất kỳ để chạy, menu có animation.
+    v3.1 thêm: giao diện mới (header có logo KhacPhu, tab capsule ngang, tiêu đề lớn + ô tìm kiếm,
+             animation khi bấm tab/toggle/nút), chế độ "Gom quái đứng trên cao" (treo trên khu quái,
+             quái bu lại quanh chân rồi chém hitbox lớn).
 ]]
 
 repeat task.wait() until game:IsLoaded()
@@ -67,6 +70,11 @@ local Config = {
     FarmHover = true,
     FlyHeight = 5,
     FlySpeed = 70,
+    -- Gom quái kiểu đứng trên cao (như video)
+    FarmGather = false,
+    GatherRadius = 120,
+    GatherHeight = 26,
+    BigHitbox = 70,
     ChestFlySpeed = 95,
     QuestAutoStage = false,
     QuestNameOverride = "",
@@ -252,6 +260,30 @@ local function findNearestEnemy(filterText)
     return best, bestDist
 end
 
+-- Gom quái: lấy tâm của tất cả quái trong bán kính rồi treo lên trên tâm đó
+local function gatherPoint(filterText, radius, height)
+    local root = getRoot()
+    if not root then return nil, 0 end
+    filterText = string.lower(filterText or "")
+    local rad = math.max(20, tonumber(radius) or 120)
+    local sum, n = Vector3.new(0, 0, 0), 0
+    for _, e in ipairs(getEnemyList()) do
+        local eRoot = e:FindFirstChild("HumanoidRootPart")
+        if eRoot then
+            local nm = string.lower(e.Name)
+            if filterText == "" or string.find(nm, filterText, 1, true) then
+                if (eRoot.Position - root.Position).Magnitude <= rad then
+                    sum += eRoot.Position
+                    n += 1
+                end
+            end
+        end
+    end
+    if n == 0 then return nil, 0 end
+    local center = sum / n
+    return center + Vector3.new(0, tonumber(height) or 26, 0), n
+end
+
 -- Attack
 local ATTACK_KEYS = { "Z", "X", "C", "V" }
 
@@ -271,6 +303,21 @@ local function attack()
         VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
         VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 1)
     end)
+end
+
+-- Phóng to hitbox + bỏ cooldown đánh (nếu máy có CombatFramework)
+local CombatFramework = nil
+pcall(function()
+    CombatFramework = require(plr:WaitForChild("PlayerScripts", 10):WaitForChild("CombatFramework", 10))
+end)
+
+local function bigHitbox()
+    if not CombatFramework then return end
+    local ac = CombatFramework.activeController
+    if not ac then return end
+    local size = math.max(10, tonumber(Config.BigHitbox) or 70)
+    pcall(function() ac.timeToNextAttack = 0 end)
+    pcall(function() ac.hitboxMagnitude = size end)
 end
 
 local function getPosOf(v)
@@ -750,6 +797,58 @@ local function new(class, props)
     return inst
 end
 
+-- Bảng màu: đen đỏ rượu vang (form giống kiểu mẫu nhưng đổi tông cho khác)
+local C = {
+    bg     = Color3.fromRGB(14, 9, 12),
+    panel  = Color3.fromRGB(24, 16, 20),
+    panel2 = Color3.fromRGB(34, 23, 29),
+    stroke = Color3.fromRGB(80, 34, 48),
+    accent = Color3.fromRGB(220, 52, 84),
+    text   = Color3.fromRGB(246, 240, 242),
+    dim    = Color3.fromRGB(168, 146, 155),
+}
+
+-- Logo menu: nhúng sẵn base64 -> ghi ra file -> getcustomasset (nếu máy không hỗ trợ thì hiện chữ KP)
+local LOGO_B64 = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAMAAAD04JH5AAABgFBMVEUGDRkJERwKFCEJER0KFSMLFSQLHDMNIC4NJDYTFyoWJTgWKUUMK0QWM0gkKDkmOFYdMD0MMkkWOVU2OFU3SWdQS4w3WHcoNUcTMVMnR2czOEoyKkoXGTZESVktTHBQco84RFcYQ1tQpbhPkK02VGkZIS00J1gQDiwpRVgmJ0YjG0YYSGUoJlVMUXEyNmsaVnYYT2w0cpFHZ4dxVKtMcqsHDSNHM3I4aIZoS5UzUYeNb8o3KWUMQ1whYIk3i6ssLjlYlc0iMGQcG0NaUKUnZ4dTscg2hptulKxsbLBIZngZYH0wZHltssl4aMQnV3dShZhsYWlEMztqdYxHVGYqHFWwk46NbmycjNZm0eGNqLVUTlXqxa7UsKAMDhaGV7YwRFC3y9WnydVwh5evh32uuMenr7kiGjqLlanL2uTn7vNFO1FZZ3jIz9fS6O6RtceLfJc5r8SWxNHBu9RiPJBSOYiW4uvn2dKFi5nWyr2QYMk5cqZ1pLaGbra11+Ozzdb4+vsieXPIAAAiW0lEQVR42p1biUPa2LoHJCELSSAsYQkECVvYFJBNWqkKIqOFDjgtdFoXnhUclLm9ta+vMuq//r4TFnHpdO49M4oztfl+5/ftX87RaH62tPOl+4dL+2T9VMgPJN8DWPrn4ucIdI8RPIdD+1P5mv9w+4sY0MfPxPwNgJn4pf9C/hSC+v0fSHl++3+nfL0eg6VfWNhPbOG/0L92CmFp6bFwEKcCmCDAEBq9CukZCLr/2gyflz8Tjc0ALPyo1+seY3iegn8GZ6L8pUX5i7KfrrkyHoBYmopXEfwnRDze/cOt/x0KAPBAG/cM/HNNaJ+yjx7+QBQ+WU8hTD4WANyTMAfwMySPxD/ZOwg2GAh1TWCQz9IxY2DiyP9MB9oF+UsLu1+UDvINOE4QFHGPgZxTQc6/zSEszTiYPv7v9/5k/092b0C7JynayNA0Q8MPCAIJS5X8AAB2bwgarW5qCD8B8DfbV9lWuTcaSZbjGAYgUCb4mrBATlEsAMAeGsIjA3iC5Wno0y9aP2xdlW9kzDwgsFhtditHCxxN0wQxRwDCyScA5t7wnMoXpWseyH8gXuUeiTczvNnhFChWcLlcFrfo4RyICUokZwim2ngE4Sch8Yl8/cT68QWnA/lGo9ls5r2S3ecSXD6BZVlSEDiOdiwiIEVsro1FPWj/xgKfST1zq8anu8dh/wZm2Sv55YAFdg8QKJATFCyWEI1IEGE9ARBeRDAPis/438z+HhkfPnX7Kf9GJmIPOCNIPAt7BgBBMsgqUZEGU1DlI1sQZ3p4wsHf5KaHDNxbHr4gnzDzMR6PBDirTwD6BQEAwHc2nkgmHY64CgHWXBmIwbC4EBF+JH+m/sf8wyLIifFP7I+PraymJG86YfWpSmBZCnBYhGRmbS0JAFQ1gPwpgjBGZnMJHTmPihMSnnfCB/zr56aPYt1k9+B+/PLqal72ptfWJKvF4rKwgqKAKVisnK2Ql9eKKoQJDRMAJJlcL+nIZ7TwyBhm9C9Nt6+fyccIR8qMxFOwff7Fy42UP2Dx2dfs6YTFIpQRDRaf1ZZUcqFIXn6V3tyilS3xHoK4nYmHyad2oPrDfd2reegA+rl8ZPiVZbA98H7Hi4q/uuPPg9IjVklOp32sz2OxWKx2u9eiKCGLhUtKtd3k1hZNb02tgYxnbOLMHB/FA+2T7eueOABwT4HmzeruU9VqajllpyOC4vNZA5KVTSQSvkS6nrYqCpWzcBarxc3ZdneLiqIAChFskixt0wsR4R7BU/dTi70HyXeyfwZFnl/kFX7Hv+ckBAELcJTisiD7q9fSCZcvYfG5WJEM2fJWMAarS0nu2raSiAglrohxJD8cnlYK0+3N6/WF/SPxBvXP7mPvLO6n/PvV2Ep1eS+1t7rqTFNBwcUGSdKHzKAsuNwgXwyKOdsa/A+XxWPhaqXS+uvdRDzJTUJDqTQlAT08TOoQgnkumBGgJxgM7P2ReLP5RcrvX85v8BtyZK+Rkv3NQJCCEBAUgi6fRWDf/EqVXSzs0h1VrFKrlbAIbcuu7WA7Ed99vWaPKwhCoRSeVQukKIaj4hzAlAD4psOI/aYZlRcz+RPxO1U5Ipj8qY3qsn2vKft3mowJEgBAIN0ugSr/9hZCMauACkqcM51Oqxji77Ztu6KSrO1vx7cUOrolTuoEJF48KKyL2D2AeQA24H6/P2UkVBbUtGM2x3aqzYjQbgc6/lSk1a01m7LkZHhTMEiyZZZ1keT73z+UP5bZOKlTcvZNmksk0i2AULLtvktaLF7J9nq7FEUsqC4JK2rbPcyAFnTT2msegPUGPLVnaPobxkmdhcRvTMS3jyJ7gdbxSU+S8pEI0Vg1keSvwTdlgSXLHz78z3uAorwph93JZCkqKlaAcPopEUokLcl0mo5vrxdCW1uT0HAWzWUKYVtOBaB9CECHEzE/Vo74/S9Ur1fFCyDed9Q2+fqD85NePcI7+NVGpSFgwfe/fiiz5V/fvHn/9u0fQTb+5n0crVIpLoqWYev04rRlURL5PQsECNt6obQVjW5FxVImY3GTmbg4AzBzwiXtkh4jjH6mPDza8+/wZv6FXE0h8UfCUb3dvjy/HKV5wrzSWF1dbTS4pXJZfFsmf/2VZHY20u+hOHr7Z9yaBK/bipdCoqgkuseD00SyZlfcEK8BQiYUjx4UDnOWodudATucAMjqtPMKeAlcYGdv6ag/NKWqKXNKplywe9fRsN/tHQ+60r8qsUaMNzLLsUjES/5R86/i5bdv33zudD691VK//s+beDGJEID0UikaphL9f4+kUcvHsm5gIZopHHw5tCnDP90625UoqpFAN1cBKkERgBW/Icj2+z7Qw0YgCOQfDbvdXqvWtRLmf3VemtV0yFPLXux99+tn9u3vv//+v6cffn9/xr79jY2XkggBUnY0aQuJdGL0tQcG6WHL7j/EXCaTCfm+/cmyZ5kS+IQKQHsPAAUoA8VXGYpke/3hUaS6R7KuYbc/rEt1k46INVb/tQPyCSOoZ9WJt//vwwckH60Pb39985sFNq+EknH0sSV6i2CDKdkLoXr4558JhSVz30uWVr/Fkqz7MAoA1Lg/B6CdREjCKO8FwbJ7rWFbMASDvi6o30fpiEgMNm9eNUIHQJn55RhjYrog+MMUwe/vy2W6eF1MxnO5eDyqiFEojhzyfjGOURaPZ9iHQCW6h9/630B+MFFQNTCj4L4K0EPm/0UmTVSw3Bu2h21K6+kFfJTe6FwmIDBA6U8RDEExDj4WY1b69wA+vPGURa746tWrpDtTCsUh9IAtrn2tgE9Es6Rv2LcssYnWt/6faP9kJjcFoJtkY928DMEMxhdVRoAgU24NE8OhyzRMm3Anj8RDXUYRFCAw0gwfW429rP/f7x9+myDoOd+/x7zF61drivIll0wexKNQJaf27ZR4FgqFXa0h62n1vqn8s27l8EA1gYkGVAaWZlUgjnQgoDAnJFqIBFOEonkoZwyoGTQA/zSBCFh9WXHivRn/H9qut2/EYrGYZ1mxYCsmS8pWmhMd4zzEv2w8ylqEYavVayVU+e5cZmsGYG4D8yqAMKZk5ogKQrZxtYfD+rBtgAxFGnBoeyj4kTIyUJXFVl56qWSyDzqA9ftb6v2bsnuz6HW73GzuS7JYiodQApAkcAhSEakEuEKrDek7yLIWJQNOOCsRtdNOdN6DG4gXVSpiYoNBlyAIvvowPbQadEgBgAEhMJqXl2MrK/lI0lbc7KtW8KEc/JUWzj66XB7X2ZmY+w4B+WALDCFdc0DAET0teIrHDU0UIiAXPTw4ExcKk3sAqApDOmhCzcEGywgBQJBaQwHpBlkA/MM7kAb20ptra8Xi5m9IAeWPpClFsR6PxwU7ZN2FQrIUT3BKvLGfFMOWVis9bLsUkA8Zwx06KxSQEwIC7QzBIgDQAdQ9EQrsQICuh1up2CWpV4fCFNWkqDhhEAGy87p6DV5Hv/3t7UcN4zQInran7Sq73JDxogWIR1IynvTX4iIi35ZqoPrdFSxblBAExCmAezOcApg0IQSxt+FvUiZTkD1yuSqdaiXd6wl6JN+4XIF2HFlA3nndqa4VaULz8eMSuddwtY98bY/FRX4k3SF3zmYDS0yO5c2tP2D/qU4HAYDwokQLh5kcyA/Pq8NpKbJQiBJEquP/F5AAvuA6ilQ6nY10vY0A0Ea+usKv8rFKZc/JVTvXNMnQH3Uss3Y0ZEH/LrduKYi0nAMExeIr/2Z8K2FLbHSqDSjfg5RyFoJovI5McKFZXNJqHlbCBmLVv+evVnED+IIQiTg3Oql63YAAMExsGfqSl5VKnheuO16dQvMQ2BpWFzKwclBHujxlVCf9kTs83O5cQ1huJVKdNahLFBE8VFz/nslBHlhkAKXERQBQhhNmP0WlOhESD1JBijuKNLx1ScAJE8PzIH/lZcPLMZTifEUsaTknWzalg0h+kPwY9CR8ZVbjGnosycy/x8ViPNlKeL3QP7Fq415aT4jRTDQqTkpk7BGAycwTCkEUi7gIEwRfDFKUS4gIPslnoEyMI5ZaXlmp+AXTEXbErZGaJUaBzpAmWQ+UZh/LZZfH59K0uy1A4F17B7aYKFjiIJ+C3ZMsqYRc7kRh62zKwMwPngKoyFTkyBQsmwImMqggd0yDDiACg/iVfKeJC4qWE7yUh4V9sy7w2SRYXxAMrewifd++dbutttVq+8tm3bVZ3G7gn2QToBrFYmGRDc4B6J4BgFQQg3wg+EysaVjnSKBAMLUlCgcHfNGorOw3IwbBRTpoURm2Nbp2D1UcXu2Sb+hzgRkEh+1E72Q0bkGzup7YTbgtbgsruhLDM1b5Q3G5D6FoRH1S+IcAIBSZ/U5BOBIoqt6rm3AUj4RhBFMdsCLLdVSnCZvYkjActoa9VjvIUt6g4BvC0n0k2x5folX72rRahL8ytiTId5PKsJUgz9xulAcgCiAKEAD9RPAcwLQbIJzm1I4JKkGKavdbRzpDBDrBozbG8MxypeK32wFc0Ml9pEjXsN87Av/WCcWyD0Knx7VEBj0Wn8eTaL2q+4TEYS5RyllQNPzmgUoVUgWEwahIiQ8atccADMvmFb8pggC4+r021MpchANzoBzLyysVyS4HIE/kBVZok22g3+MrByN5F0oEQYwlXdaU3eexJiQJWsRMzpaAAhUbtvqQJSwKJKKcSgC56AcPAKizGPMLP+xaEEiqW0tjBK8nIvDfBMM3VlL2VJUzlSN7ZY8wJKE56g/B9+t7LlfbAzFA0Pm8nX2vxdeu130u6kvBVhJLZyKUIqLodiuWUCY00QD5DIDp/nGc4M0be0jxR1SgVqNwJ/RJ0JATqCOQAvY0QQXtVk9b6AEFfSid2i4p7/KhLsnFLrHt604KOue6BN6fOyyFlJyo9Hs+yuJWwAQKUeVHAOYDCQNlNFegKAAEkdVKM4DFoBYgIRcz4IUpp1Uw+Hx5wePygfn1wAaHHo9kh0wI0d4lkJgrUbS3LS5fM6AopcNkPJQTE7sppwLLDaVANBqdNGk/AoDaY3BEP3NkEo6WIS2sEDz0zBRhUAFITlzDBHx2AZgfCq4WlE2QBttWHwBIeDmBJHUui8XqEdyBtMKKUCSXQlvFamcPxLMWKBij08kN9hjAfUMMTakZHBHMUAg4oetwMMtYxAmliAMA5JmlpUbR5wWTaw8pIAHqNk/byvk8FuerV9YyRCaNZinoS/isgk60HJRKubij83XEucssaAPFYegP5xTcA8DmQ/jJTOCXaoSJMM7V7qgTI5wEwUwqscoyQ2krr6xejweCAelrJ9oeUIHV67OudTqvuDKmDZLBIKTItgW3WCyFXPJqy7vf/1NhldBZ6a+cqoH5+IqcAFAH89Oh2GQmAxT8Uk0RQiTf7HbTeMNBEDwEQSgEUnsU5uzYhbZP8HiCQL4PKhGfxWWXv3auHRQF+UEDUZ9kRXqctigFW84m2v7qJ87coajtMHcA3WEojOJQ+D4UaiZd0XwqgquduSO20TQs76TGtZpxdZng+caOv7ICXoDjnCy7fEeuto9s+3w+EO+zeF99rb50lEEyPA5qgo/Azf5+kcslrq6iu/2/oEEWoTE7AAClKPk3AHBcNQMo/V68eFGNEDvV/fFob6XBLJuN/ErlZSUFrQHjTEO5ZvGxJEgHKKzFtdaRixwlsCQGFIguD0l52umxhCgohf5a/wsycOh7KXQw8QFxMkGd2wACoJ8M5NTXP3srBHSC5hcbedPqTufr1/3ODupIoR1aaSzTUCoJQtnFChRGkoI6KxO4V9dJiDuQwHXYx49Q+5ZJX7qehkq88CVue/duN3xGXhVCKgDIRcgCsMcMTHIxqkfw1U7KiJpglJXN+fG+LHdeOBwx1I6smvNCEAIR62KxJVaAGkhAE2vF6YOkTKtmBTUiWYb6QEgnalAMx0uZd+8SolvMXB3kStHSbhyZIFIA+YCBSS5UARiIjeoO1P/8KmRlJlKr1WLVqn9nNba6kmpU8nSQMpGsoEXbFzBCJwhBNDMXqNgGp9MBAgTAFVTyjraFJOOh5Pr6uhvKcdQzHly92504gbgIYBqH9NOKzEDENjYqiPSNPYphms3m8qrs/5qKraQ29ja80OgwJFvWQpXNkvm8DngIsgJLNaopBRouNIdCXmCVvWHQRe7K9m79L1ZREpmD0EHp9XpyOs1/PhTjmAqAqGxs8JD+KxuUQNSbzQBReSFXV14CrkrERFICAmCC+sMqudC8kKKAATmvqBGODIXQCwRXWnZApabkCuvrBdEdzRRsyYPM+rZqhIgB8qERzv0QbAAskU81gIIVPyNQkaYkEY2VlepOpdLYa9BQXdJAOgZ24LNC7GVRwS2oL41oAT06l4N8wwqWNZlziyQAeJdQ3PHDq7VS7vWVmgsnKngMQL8IgDLyxuXlF/4GWEFTkh2xyqp/I9UEV2BwEocqlG4QSPEuCocvAMDQHGV00tAJHhRs21sicGJNJ9VeMFHIheJQjZfiuVA0NA2EYph8rIJpY4RT6vsJo5FZXeU3NhjOJDXlhrkC/FcrBEMLtAhNk0IWG7hJEYLMtV1gaq/GY79flmUJ1u66bTup0GAHLgUytCeRK5Ry0JGUUBgI2SbJSJzM73VPAEALzhvBCMyM6ve/+I0R3guPrvwLHMGfp42UiTJwoHOMKRIkRdHFFO0SZdlpdzq9Xnsxn5bWau+2AYFIUuhVktCzKoVcrvT9CgCAG0TnAJ6oYN4YTWakjherK5VUVd5b2e/s71f9sr+T8jIUBRqKUDRHLOedULUpqZRdyqc6HG5P2wMBa4TjeDwNCErZMPgpRVlbCcV2ldtdL3zJlUoH0TmAhd7oMQADtbyakqvVaqdTlWUUBsEmGNxclSt7+fy17E/Jfv8+Wl4lvy83ZfjXKko3t7BOYPUAwbvXtoTVaqXta+mEcrW+ninsrq9/PzzMgD0gCFj4ST2wyID/q9+fWl1Gg3Nsr4lLte5nO000qkjP16lUR+bNZqORkOT8vhNH9gIBPC6dfPp0CuvTbQ3nrDZpF61X72q13d13hTAI3YqGcoXM98xCQTJj4CEAA/Gis5rlAmmQW6MNWWlwfNuMh7MgCqcYjsbsDNGrjUcBY2ffYRyhXd+OmGz65vh2NBqdHJ/eBPAI+GeYxPEtJZmzbdtE0T7q9tIBDlJSaNIWzFWgnatAPwdg3uswkZOL49PjpoJHbk+PR5uBeq8J6v88GEgkjgUuL44HQA3PfB5cXA4GF4MTxnlzMWh6vembi5uA8+b4hiMxadwLZGmOFsmodXR6enwTiK7n1Hz44P3RYxvAoRyR97ORz6ent3mF6B5fnOQd48vBPo0xtxc3aZzAepcXF4MuTmTT5xcD2DagqPODwaWEK4ADfobfs2rE2mAwwps3x11cjI9OP53Us4cZNRs+qMhmKpgWZcCzAcqPahMbDy5OvFvNAdoYPh4MarQuMri4sZMkcQK7HtwwOCadn98sxx0nd3d1x+X5eVOj424uzyXH7WBg14jS4GJEp2EDFEnXLi5GWO77wcEkEk4gTAFoH1ghgdpTR8WP6B4xAdgQVDbYyeWlJAL1lzdOTB+4PD+5Ob+MYJh0d35DkdTo5qZuvjy/a2ZJ/ub8vGY8Ob+UtGIdUHJ20EkkSwOYW6qA5kOIgUUVPB7RGAyqDvIMbKXmOLk8//zSq2EG55d5UVOHDfOYvnZ3J4/uzpt6ffPu7obCcG/DSzODu7sajjluzu/Gxs/n5z0NaUUogZLLuoa2A2eR3CEaUCEVLI5INNoFN8DRnGyZN1edTqBUqp2DYCepi1ze3TSMRpB8wmuJm7tzb+/uboTrVAAkieYfPAA4vxzc3MEfGEd3d10jvQw4Ao4TBAZs4/y8Hj08iB+gRLRQEmq1qCperEuJfMwcqxqb8Dj5HPS6SWGYHR4OjJwDgGUNqOWErt9+GjEaqf+ty6BjAqSOH/X7/U+nx6cXlzXjPvz++eXN5d1dyzE6v+tqqORnYCZ8mIvmDh4RoM6KHwCoNIx7VaJ7d/cVtnPjVHREtnk3uLj41P3W6+3zmmarJRv3asNaQCP1hmMGpXa9htlvSb1mr9erNXF6v9f71v90fHFx3jeO7+5uSXITPk7wwtVBIRd+FgBAmL6vxmMp804TeL67vDsf3DRR8dTsDVvNplwbtmSCGrd643G31qvVNc1+b8yQRLNWq1MgdAyxOp0nlgi51+rJUEsNWz1ePh7cUFmnDM9jICsfhh6+yJ5MShcBGIz+nWoldnl52u21hq19HiMNtVav5rU6x61aMxvoou31+71+LdvsfhsbNNi4+6mJ7/f7YwJ5GFApdXvjhtMJOGq83BvWIhqnfPO/5+nS9++Fh4H4yagW6SC1D8lgPBwOa71Wa5TCSGrc6zdFHdPtddOaXrffHY9r+/BBND91R/VAfYQAjD91u7hWVaXO3v3WjWjEdL815lIAO63hUrVh/93hu8LB7FX+RKpWfWsx+Vk9jYgAmH/pVL/WWq2aPO71ujKh4+B5EqmJjPojO9HtnkoOpyN98ulEqN9ChD0+Pj29kfTj008jYrKFrHfUHQUAAPw9r3MMZqGhGrXW7r8zh2hQS05eXi8yMD84NJlXp+QXXz/3ajJd63/rg9k5kWRSGwARzsDJ6YkzjGkiEPvTmHxzjNZND4fIOTghshMEzhEEXi2JcNThIf2anuRq3/rvDgpfoEmKoxfZ0yg4f2t2P6fBCeNGg//8uT92igEgd2TX2E9AMqmpQ1Tlaze3+zRQRdVkOa+j85Lsl6U8pcMluVajpq4knFxcSBqSG53eSmIN9IRrFAl0xkGDfiaK0fBU3D2AhXCMZrVM4PNo1IyTBsghxz2NBIGcI7PS57G8mZfyRRrKf4x2MIxOI9KbTo4mNbBFmqanWUbHyaMTOUvGRxcXvbB0/OlUYmgvolF9W7E4I9Q8OjwCOlDfIEuQvNIKqWleXEDUaZ6MapwOY5wOXgnjeFaLKhqconQm4cikWSKPXAJpoKAt0WezGvR0BUpE+AsleXQ72kqOLo6Pb7tgI6cSCkXi/ah8EcAkGgEAA9GQs7Xj0xM7rYeodzsap71e9Xk6PdgMdeQb1vVktnV6ImW7xzfpLMZATWIMnIy63e64NyTBDjRaDD50nHezaBfjScjXsKBc6mIZaA3CC2lAOz++OAdAEDt5/BRI3xR1mCFv39zkRFKvBZIJwsHrIp9vB2OM1I+PjwHAxXFdq2NOjm/pABQuEPqOj7vQdiloFhYGByPFsCZcsu1/vhkgEJ/xq4woPjDB2RHHBQBGmachd43jAECXpUitRocbHTzP8Yyx4dQ0j49r0J10B4N0djS4rGsx5mZwY4IM8bk5Ho+OB7VsPLkVD6GlgLCwRrSnrtfAKgYnTk0ogxhQ/V93f7py4QglAOD9eOBzLV1MYmhwo9Mbl52xmIOBUonhi2vI3ZpZXbZ7fgkAziHVAoDzS8YKRYJR2UpfXo6yNlspvgXGHiolkddnNSTNxTeTEqdZOjsMzd9aLhzvnJ0hBXfEiVVZzzjiiqhH9kQwBMgmaD5WuYYlpzAQ2jRygdu7cyl7C6WQBqMHd+eM8/zuMiDQ0vndCWZ7vZvZzthypYOtXEiMlg4OoppsWNR81C2BFaoMqApYOE429QMEAK+kstrsklZnYBjGuFpNxVZT1xuv5IaX552pIgb11yVkZljp7AmUXqCCk4tBBNUP55eXkIFrmM3GxePJq9ffM5nXGXRsoQBNCbSDID/85WrKgPYJAK0OkYDj8jWu1+spaEQJY+zVxoZ/47qysrIRw6Fllb347QBib3dca433cEiMdh0pjCHdRLqQsLqfPn0aRbK7NjDCcClTyl2VvmS+/JU52IoelEJnYTJ8ViiEycVjTA8uMSAzwIhlWW4Y1Sa9kdrY2FiJ8WYwwdWNGMHTa06m26pJqVRl3OvacchOAY2Ggo8I322NU/a8VOt1meS2GN8qZXKl+AEwsf3uMPMF3P/sTIzmDjMh9fCEbuEU4SMAEIpXN/yVWONa3qjEHC9lh9nMV1KNl/4Yw6/xKDFtijjd7Y+sBAS3Hhexw0eEhm/WbHir9q3rFDMhJXeYK4ERRJWDL+ul3JfDQ+jK4HvuTAwvKGDhjPH8LDOGuq3VHSTdjIZVcnWlIaeacmqjGmNkY2T0acRpNMzpp88cPlKTIWTDE44afTod1wMBSJYBMRPPff9ylcnsgv1dvStAT3qQ+5JRX1qehbHnAUyO9E04QNNafnKaCCccckdecZihW38pr17j1tvTUVyX5aDa5jT2kZoNb07SWeoERbvjC0ge6fB27nD76ipXunq9u/5OnQmgAR30pWfiQ/mPAMwPk6jzWsKA5pagkZiZodTDlCuv1qBVHIwUnUbYH9fimnBSWpPlNckb1im7Y9Qa3h4PRhyWeX1ViiOZJQgJW6gTmA1Gwlj23gUfAlg4U/vgLD1uQIc3UM/E8y/XNOlRbTsE2Sgaj4sinhVFwrgFHiaKBwelZLJoS0uiZuv1FTrHoYpEASk6Odx5X4tr5ocZH55vnQGYBOU5DGJyfgL6lWIqS6JzaXoR1+M0XVzb5Dhuc3MzuWuL0iAhC+EmnI1ntmH/01Od6AhDdCI7q5sWYYsn7H8AYBqWMYZBI1zEgoPBjcbiGo6MlPeuXV+vwSquoY/t7V3b9u7u9rbNlksqW8nXSD4Srajsk1j4fh6xNJP/YwAoIk4Q6HXE9TJmQIaAL2/wAMCRWitCXrnOeze9RS9HZHF6C00BtnA6mUskkzmb7fXrzNWUfjJXUBvB6QsilYHpNQfNcye8tfe3ambNkoGYHiwndlJofmc0r1Revtx4mSWDOG0NRAQMgzpICWOCNWFRRz9XGTC/2aHas9xBeOE0qRqAfnbtaQGBWiFN5OuZinnyIsFoZBzL19cEGo4mWvWASUtiGovUallIURG3MplSPD4dRJHTs80PphE/v3g1BzCtEafdCvJIdIEAQDAOR0XmDYJg8rVadR8ptk77LRfJusV45upAiU5fySDu5+fLZ0Wo7oHGf0wBCgdqVFy8yIQROIYOrqNjtityA03LhSE0T6eDfpskWVaExusAsT9xuanmH5xovt+/duHreQi62R2T+wsOk/PtBghKtJm/XqMoF6d4Wv3jFouRLHm2DfQr9Mz7yOlL+kcEzA8x/tQOtLrZJRP9/Slz9TuKzwRjLspOUrAACR4QL5LJ3auDOD1/H0aG74/2658q4CfXXNTfmNvB7PoWNr/Hg6vTweU1iaIsRwJGBkmxkClFJ/TPfol8Rr72n4ifUjRJCwsdk15/f6cKilLQA0TCJFhCUKeDSDjVfhh7su7Z/+cXzRYikm4OQQWBLbBgNPJra9AVKdvboS164Y3sovCFJmiyMfj4+I8ImPnjHIEe0y/6BEbiFG307tpsu8mp+Mfy9c9o/x/tf0bCfUC6H2M9QIDTBG2z0SJ9P/1cEH//F5+VXy7/yBcW79o+xKB/kCURBILC8WfJR6d05j3v3PkXJb55848MQfuIhfkwa4qDFPFnyFd/cene+p4aYPnNt29vyn/jEQt3Xh8B0OnnQH5wA/LBb89OkKvJ7l4gAjAs/yQkPXftUfcMGT+SfU+AZlpzLj4cqUD7s5j4zOW3BSamjrZw7/Wx8MX7bQ/1oP0bI1wEsHgD7EdEPPL4h3t/KPWhxme3UH8Sou4B6P6TpX3+0Q+uGmoXBhTPlUhPIPxH4p+/WfekCp+drX7eEaaf2v8MwvypP1HwZP0/PcGicg1IXb4AAAAASUVORK5CYII="
+
+local function b64decode(data)
+    local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local lookup = {}
+    for i = 1, #chars do
+        lookup[chars:sub(i, i)] = i - 1
+    end
+    local out = {}
+    local acc, bits = 0, 0
+    for i = 1, #data do
+        local v = lookup[data:sub(i, i)]
+        if v then
+            acc = acc * 64 + v
+            bits = bits + 6
+            if bits >= 8 then
+                bits = bits - 8
+                local div = 2 ^ bits
+                out[#out + 1] = string.char(math.floor(acc / div) % 256)
+                acc = acc % div
+            end
+        end
+    end
+    return table.concat(out)
+end
+
+local logoAsset = nil
+do
+    local ok, res = pcall(function()
+        if type(writefile) ~= "function" or type(getcustomasset) ~= "function" then
+            return nil
+        end
+        writefile("KhacPhuHubLogo.png", b64decode(LOGO_B64))
+        return getcustomasset("KhacPhuHubLogo.png")
+    end)
+    if ok and type(res) == "string" then
+        logoAsset = res
+    end
+end
+
 for _, oldName in ipairs({ "BF_FullHub", "KhacPhuHub", "KhacPhuHub_Icon" }) do
     local old = PlayerGui:FindFirstChild(oldName)
     if old then old:Destroy() end
@@ -763,7 +862,6 @@ local gui = new("ScreenGui", {
     Parent = PlayerGui,
 })
 
--- GUI riêng cho icon nổi (hiện khi menu đang đóng)
 local iconGui = new("ScreenGui", {
     Name = "KhacPhuHub_Icon",
     ResetOnSpawn = false,
@@ -775,14 +873,24 @@ local iconGui = new("ScreenGui", {
 
 local main = new("Frame", {
     Name = "Main",
-    Size = UDim2.new(0, 560, 0, 360),
+    Size = UDim2.new(0, 640, 0, 440),
     Position = UDim2.new(0.5, 0, 0.5, 0),
     AnchorPoint = Vector2.new(0.5, 0.5),
-    BackgroundColor3 = Color3.fromRGB(18, 18, 24),
+    BackgroundColor3 = C.bg,
     BorderSizePixel = 0,
     Parent = gui,
 })
-new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = main })
+new("UICorner", { CornerRadius = UDim.new(0, 16), Parent = main })
+new("UIStroke", { Color = C.stroke, Thickness = 1.2, Transparency = 0.25, Parent = main })
+new("UIGradient", {
+    Rotation = 90,
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(32, 12, 20)),
+        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(16, 10, 13)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 7, 9)),
+    }),
+    Parent = main,
+})
 
 local mainScale = new("UIScale", { Scale = 1, Parent = main })
 local menuOpen = true
@@ -791,16 +899,16 @@ local function openMenu()
     menuOpen = true
     main.Visible = true
     iconGui.Enabled = false
-    mainScale.Scale = 0.84
-    main.BackgroundTransparency = 0.5
-    TweenService:Create(mainScale, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+    mainScale.Scale = 0.86
+    main.BackgroundTransparency = 0.4
+    TweenService:Create(mainScale, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
     TweenService:Create(main, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 0 }):Play()
 end
 
 local function closeMenu()
     menuOpen = false
-    TweenService:Create(mainScale, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.82 }):Play()
-    TweenService:Create(main, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 0.55 }):Play()
+    TweenService:Create(mainScale, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.84 }):Play()
+    TweenService:Create(main, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 0.5 }):Play()
     iconGui.Enabled = true
     task.delay(0.17, function()
         if not menuOpen then
@@ -811,61 +919,117 @@ local function closeMenu()
     end)
 end
 
+-- Header
 local header = new("Frame", {
     Name = "Header",
-    Size = UDim2.new(1, 0, 0, 34),
-    BackgroundColor3 = Color3.fromRGB(28, 28, 38),
+    Size = UDim2.new(1, -24, 0, 44),
+    Position = UDim2.new(0, 12, 0, 8),
+    BackgroundTransparency = 1,
     BorderSizePixel = 0,
     Parent = main,
 })
-new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = header })
+
+local avatar = new("Frame", {
+    Name = "Avatar",
+    Size = UDim2.new(0, 40, 0, 40),
+    Position = UDim2.new(0, 0, 0, 2),
+    BackgroundColor3 = C.accent,
+    BorderSizePixel = 0,
+    Parent = header,
+})
+new("UICorner", { CornerRadius = UDim.new(0, 11), Parent = avatar })
+new("UIStroke", { Color = Color3.fromRGB(255, 120, 150), Thickness = 1, Transparency = 0.4, Parent = avatar })
+
+if logoAsset then
+    local logo = new("ImageLabel", {
+        Name = "Logo",
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Image = logoAsset,
+        ScaleType = Enum.ScaleType.Crop,
+        Parent = avatar,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 11), Parent = logo })
+else
+    new("UIGradient", {
+        Rotation = 45,
+        Color = ColorSequence.new(Color3.fromRGB(255, 112, 134), Color3.fromRGB(124, 22, 50)),
+        Parent = avatar,
+    })
+    new("TextLabel", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = "KP",
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        Font = Enum.Font.GothamBlack,
+        TextSize = 15,
+        Parent = avatar,
+    })
+end
 
 local titleLabel = new("TextLabel", {
     Name = "Title",
-    Size = UDim2.new(0, 110, 1, 0),
-    Position = UDim2.new(0, 12, 0, 0),
+    Size = UDim2.new(0, 250, 0, 22),
+    Position = UDim2.new(0, 50, 0, 1),
     BackgroundTransparency = 1,
-    Text = "KhacPhu Hub",
-    TextColor3 = Color3.fromRGB(255, 220, 100),
+    Text = "KHACPHU HUB",
+    TextColor3 = C.text,
+    Font = Enum.Font.GothamBlack,
+    TextSize = 15,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = header,
+})
+
+new("TextLabel", {
+    Size = UDim2.new(0, 250, 0, 14),
+    Position = UDim2.new(0, 51, 0, 23),
+    BackgroundTransparency = 1,
+    Text = "BLOX FRUITS · FARM HUB",
+    TextColor3 = C.accent,
     Font = Enum.Font.GothamBold,
-    TextSize = 14,
+    TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Left,
     Parent = header,
 })
 
 local infoLabel = new("TextLabel", {
     Name = "Info",
-    Size = UDim2.new(1, -196, 1, 0),
-    Position = UDim2.new(0, 122, 0, 0),
-    BackgroundTransparency = 1,
+    Size = UDim2.new(0, 250, 0, 26),
+    Position = UDim2.new(1, -290, 0, 8),
+    BackgroundColor3 = C.panel2,
+    BorderSizePixel = 0,
     Text = "Lv ? | Beli ? | Frag ?",
-    TextColor3 = Color3.fromRGB(170, 180, 200),
-    Font = Enum.Font.Gotham,
+    TextColor3 = Color3.fromRGB(218, 198, 205),
+    Font = Enum.Font.GothamMedium,
     TextSize = 11,
-    TextXAlignment = Enum.TextXAlignment.Right,
+    TextXAlignment = Enum.TextXAlignment.Center,
     Parent = header,
 })
+new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = infoLabel })
+new("UIStroke", { Color = C.stroke, Thickness = 1, Transparency = 0.5, Parent = infoLabel })
 
 local closeBtn = new("TextButton", {
     Name = "Close",
-    Size = UDim2.new(0, 34, 1, 0),
-    Position = UDim2.new(1, -34, 0, 0),
-    BackgroundColor3 = Color3.fromRGB(60, 30, 30),
+    Size = UDim2.new(0, 34, 0, 34),
+    Position = UDim2.new(1, -34, 0, 5),
+    BackgroundColor3 = Color3.fromRGB(54, 22, 32),
     BorderSizePixel = 0,
     Text = "X",
-    TextColor3 = Color3.fromRGB(255, 120, 120),
+    TextColor3 = Color3.fromRGB(255, 130, 146),
     Font = Enum.Font.GothamBold,
-    TextSize = 14,
+    TextSize = 13,
+    AutoButtonColor = false,
     Parent = header,
 })
+new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = closeBtn })
 closeBtn.MouseButton1Click:Connect(function()
     closeMenu()
 end)
 closeBtn.MouseEnter:Connect(function()
-    TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(140, 45, 45) }):Play()
+    TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = C.accent, TextColor3 = Color3.fromRGB(255, 255, 255) }):Play()
 end)
 closeBtn.MouseLeave:Connect(function()
-    TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(60, 30, 30) }):Play()
+    TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(54, 22, 32), TextColor3 = Color3.fromRGB(255, 130, 146) }):Play()
 end)
 
 -- kéo cửa sổ
@@ -897,22 +1061,23 @@ do
     end)
 end
 
--- Icon nổi: bấm để mở lại menu, kéo để dời chỗ
+-- Icon nổi khi thu menu
 local iconBtn = new("TextButton", {
     Name = "Icon",
     Size = UDim2.new(0, 54, 0, 54),
     Position = UDim2.new(0, 16, 0.5, -27),
-    BackgroundColor3 = Color3.fromRGB(28, 28, 40),
+    BackgroundColor3 = C.bg,
     BorderSizePixel = 0,
     Text = "KP",
-    TextColor3 = Color3.fromRGB(255, 220, 100),
-    Font = Enum.Font.GothamBold,
+    TextColor3 = Color3.fromRGB(255, 130, 150),
+    Font = Enum.Font.GothamBlack,
     TextSize = 18,
+    AutoButtonColor = false,
     Parent = iconGui,
 })
 new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = iconBtn })
 local iconStroke = new("UIStroke", {
-    Color = Color3.fromRGB(255, 220, 100),
+    Color = C.accent,
     Thickness = 1.5,
     Transparency = 0,
     Parent = iconBtn,
@@ -949,30 +1114,140 @@ do
     end)
 end
 
--- Sidebar
-local sidebar = new("Frame", {
-    Name = "Sidebar",
-    Size = UDim2.new(0, 130, 1, -42),
-    Position = UDim2.new(0, 8, 0, 40),
-    BackgroundColor3 = Color3.fromRGB(24, 24, 32),
+-- Thanh tab capsule ngang
+local navWrap = new("Frame", {
+    Name = "Nav",
+    Size = UDim2.new(1, -24, 0, 36),
+    Position = UDim2.new(0, 12, 0, 58),
+    BackgroundColor3 = C.panel,
     BorderSizePixel = 0,
     Parent = main,
 })
-new("UICorner", { CornerRadius = UDim.new(0, 8), Parent = sidebar })
+new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = navWrap })
+new("UIStroke", { Color = C.stroke, Thickness = 1, Transparency = 0.45, Parent = navWrap })
+
+local navScroll = new("ScrollingFrame", {
+    Name = "NavScroll",
+    Size = UDim2.new(1, -12, 1, 0),
+    Position = UDim2.new(0, 6, 0, 0),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 0,
+    ScrollingDirection = Enum.ScrollingDirection.X,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.X,
+    ClipsDescendants = true,
+    Parent = navWrap,
+})
+new("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Padding = UDim.new(0, 6),
+    VerticalAlignment = Enum.VerticalAlignment.Center,
+    Parent = navScroll,
+})
+
+-- Tiêu đề lớn + ô tìm kiếm
+local bigTitle = new("TextLabel", {
+    Name = "BigTitle",
+    Size = UDim2.new(0, 300, 0, 30),
+    Position = UDim2.new(0, 16, 0, 102),
+    BackgroundTransparency = 1,
+    Text = "Farm",
+    TextColor3 = C.text,
+    Font = Enum.Font.GothamBlack,
+    TextSize = 22,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = main,
+})
+
+local searchBox = new("TextBox", {
+    Name = "Search",
+    Size = UDim2.new(0, 200, 0, 28),
+    Position = UDim2.new(1, -216, 0, 104),
+    BackgroundColor3 = C.panel2,
+    BorderSizePixel = 0,
+    Text = "",
+    PlaceholderText = "Tìm chức năng...",
+    PlaceholderColor3 = Color3.fromRGB(132, 112, 120),
+    TextColor3 = C.text,
+    Font = Enum.Font.Gotham,
+    TextSize = 11,
+    ClearTextOnFocus = false,
+    Parent = main,
+})
+new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = searchBox })
+new("UIStroke", { Color = C.stroke, Thickness = 1, Transparency = 0.5, Parent = searchBox })
 
 local content = new("Frame", {
     Name = "Content",
-    ClipsDescendants = true,
-    Size = UDim2.new(1, -154, 1, -42),
-    Position = UDim2.new(0, 146, 0, 40),
-    BackgroundColor3 = Color3.fromRGB(24, 24, 32),
+    Size = UDim2.new(1, -24, 1, -164),
+    Position = UDim2.new(0, 12, 0, 148),
+    BackgroundColor3 = C.panel,
     BorderSizePixel = 0,
+    ClipsDescendants = true,
     Parent = main,
 })
-new("UICorner", { CornerRadius = UDim.new(0, 8), Parent = content })
+new("UICorner", { CornerRadius = UDim.new(0, 14), Parent = content })
+new("UIStroke", { Color = C.stroke, Thickness = 1, Transparency = 0.55, Parent = content })
 
 local tabs = {}
 local pages = {}
+local currentPage = nil
+
+local function filterPage(page, query)
+    local q = string.lower(tostring(query or ""))
+    for _, child in ipairs(page:GetChildren()) do
+        if child:IsA("GuiObject") then
+            local txt = ""
+            if (child:IsA("TextButton") or child:IsA("TextLabel")) and type(child.Text) == "string" then
+                txt = child.Text .. " "
+            end
+            for _, d in ipairs(child:GetDescendants()) do
+                if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+                    if type(d.Text) == "string" then
+                        txt = txt .. " " .. d.Text
+                    end
+                end
+            end
+            child.Visible = (q == "") or (string.find(string.lower(txt), q, 1, true) ~= nil)
+        end
+    end
+end
+
+local function showPage(name)
+    currentPage = name
+    for n, p in pairs(pages) do
+        p.Visible = (n == name)
+    end
+    for n, t in pairs(tabs) do
+        local on = (n == name)
+        TweenService:Create(t, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundColor3 = on and C.accent or Color3.fromRGB(40, 27, 34),
+            TextColor3 = on and Color3.fromRGB(255, 255, 255) or C.dim,
+        }):Play()
+    end
+    local page = pages[name]
+    if page then
+        page.Position = UDim2.new(0, 28, 0, 10)
+        TweenService:Create(page, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            Position = UDim2.new(0, 0, 0, 0),
+        }):Play()
+    end
+    if bigTitle then
+        bigTitle.Text = tostring(name or "")
+        bigTitle.TextTransparency = 1
+        bigTitle.Position = UDim2.new(0, 22, 0, 108)
+        TweenService:Create(bigTitle, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            TextTransparency = 0,
+            Position = UDim2.new(0, 16, 0, 102),
+        }):Play()
+    end
+    if searchBox then
+        searchBox.Text = ""
+        if page then filterPage(page, "") end
+    end
+end
 
 local function makePage(name, order)
     local page = new("ScrollingFrame", {
@@ -996,7 +1271,7 @@ local function makePage(name, order)
         Parent = page,
     })
     new("UIPadding", {
-        PaddingTop = UDim.new(0, 6),
+        PaddingTop = UDim.new(0, 8),
         PaddingBottom = UDim.new(0, 10),
         PaddingLeft = UDim.new(0, 8),
         PaddingRight = UDim.new(0, 8),
@@ -1005,46 +1280,30 @@ local function makePage(name, order)
 
     local tab = new("TextButton", {
         Name = name,
-        Size = UDim2.new(1, -12, 0, 26),
-        Position = UDim2.new(0, 6, 0, 6 + (order - 1) * 29),
-        BackgroundColor3 = Color3.fromRGB(34, 34, 44),
+        Size = UDim2.new(0, 88, 1, -6),
+        BackgroundColor3 = Color3.fromRGB(40, 27, 34),
         BorderSizePixel = 0,
         Text = name,
-        TextColor3 = Color3.fromRGB(235, 235, 235),
+        TextColor3 = C.dim,
         Font = Enum.Font.GothamSemibold,
         TextSize = 12,
-        Parent = sidebar,
+        AutoButtonColor = false,
+        LayoutOrder = order,
+        Parent = navScroll,
     })
-    new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = tab })
+    new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = tab })
 
     tab.MouseButton1Click:Connect(function()
-        for n, p in pairs(pages) do
-            p.Visible = (n == name)
-        end
-        for n, t in pairs(tabs) do
-            local on = (n == name)
-            TweenService:Create(t, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                BackgroundColor3 = on and Color3.fromRGB(72, 60, 20) or Color3.fromRGB(34, 34, 44),
-                TextColor3 = on and Color3.fromRGB(255, 220, 120) or Color3.fromRGB(235, 235, 235),
-            }):Play()
-        end
-        local page = pages[name]
-        if page then
-            page.Position = UDim2.new(0, 12, 0, 0)
-            TweenService:Create(page, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                Position = UDim2.new(0, 0, 0, 0),
-            }):Play()
-        end
+        showPage(name)
     end)
-
     tab.MouseEnter:Connect(function()
-        if tabs[name] and tab.BackgroundColor3 ~= Color3.fromRGB(72, 60, 20) then
-            TweenService:Create(tab, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(44, 44, 58) }):Play()
+        if currentPage ~= name then
+            TweenService:Create(tab, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(58, 34, 44), TextColor3 = C.text }):Play()
         end
     end)
     tab.MouseLeave:Connect(function()
-        if pages[name] and not pages[name].Visible then
-            TweenService:Create(tab, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(34, 34, 44) }):Play()
+        if currentPage ~= name then
+            TweenService:Create(tab, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(40, 27, 34), TextColor3 = C.dim }):Play()
         end
     end)
 
@@ -1064,6 +1323,13 @@ local pageRace = makePage("Tộc", 8)
 local pageCombat = makePage("Combat", 9)
 local pageCode = makePage("Code", 10)
 
+searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    local pg = currentPage and pages[currentPage]
+    if pg then
+        filterPage(pg, searchBox.Text)
+    end
+end)
+
 -- Toggle row
 local toggleButtons = {}
 local onToggle = {}
@@ -1075,17 +1341,18 @@ local function setToggle(key, value)
         local on = value and true or false
         local dot = b:FindFirstChild("Dot")
         TweenService:Create(b, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-            BackgroundColor3 = on and Color3.fromRGB(58, 150, 92) or Color3.fromRGB(52, 52, 64),
+            BackgroundColor3 = on and C.accent or Color3.fromRGB(52, 35, 43),
         }):Play()
         if dot then
-            TweenService:Create(dot, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            TweenService:Create(dot, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
                 Position = on and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9),
-                BackgroundColor3 = on and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(180, 180, 195),
+                BackgroundColor3 = on and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(190, 170, 178),
             }):Play()
         end
-        if b:FindFirstChild("State") then
-            b.State.Text = on and "ON" or "OFF"
-            b.State.TextColor3 = on and Color3.fromRGB(220, 255, 230) or Color3.fromRGB(150, 150, 165)
+        local st = b:FindFirstChild("State")
+        if st then
+            st.Text = on and "ON" or "OFF"
+            st.TextColor3 = on and Color3.fromRGB(255, 238, 241) or Color3.fromRGB(150, 130, 138)
         end
     end
     if onToggle[key] then
@@ -1096,17 +1363,19 @@ end
 local function addToggle(page, text, key)
     local row = new("Frame", {
         Size = UDim2.new(1, -16, 0, 36),
-        BackgroundColor3 = Color3.fromRGB(32, 32, 42),
+        BackgroundColor3 = C.panel2,
         BorderSizePixel = 0,
         Parent = page,
     })
-    new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = row })
+    new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = row })
+    local rowScale = new("UIScale", { Scale = 1, Parent = row })
+
     new("TextLabel", {
         Size = UDim2.new(1, -80, 1, 0),
         Position = UDim2.new(0, 10, 0, 0),
         BackgroundTransparency = 1,
         Text = text,
-        TextColor3 = Color3.fromRGB(235, 235, 235),
+        TextColor3 = C.text,
         Font = Enum.Font.Gotham,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -1115,7 +1384,7 @@ local function addToggle(page, text, key)
     local btn = new("TextButton", {
         Size = UDim2.new(0, 54, 0, 24),
         Position = UDim2.new(1, -62, 0.5, -12),
-        BackgroundColor3 = Config[key] and Color3.fromRGB(58, 150, 92) or Color3.fromRGB(52, 52, 64),
+        BackgroundColor3 = Config[key] and C.accent or Color3.fromRGB(52, 35, 43),
         BorderSizePixel = 0,
         Text = "",
         AutoButtonColor = false,
@@ -1126,25 +1395,34 @@ local function addToggle(page, text, key)
         Name = "Dot",
         Size = UDim2.new(0, 18, 0, 18),
         Position = Config[key] and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9),
-        BackgroundColor3 = Config[key] and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(180, 180, 195),
+        BackgroundColor3 = Config[key] and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(190, 170, 178),
         BorderSizePixel = 0,
         Parent = btn,
     })
     new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = dot })
-    local stateLbl = new("TextLabel", {
+    new("TextLabel", {
         Name = "State",
         Size = UDim2.new(0, 26, 1, 0),
         Position = UDim2.new(0, 3, 0, 0),
         BackgroundTransparency = 1,
         Text = Config[key] and "ON" or "OFF",
-        TextColor3 = Config[key] and Color3.fromRGB(220, 255, 230) or Color3.fromRGB(150, 150, 165),
+        TextColor3 = Config[key] and Color3.fromRGB(255, 238, 241) or Color3.fromRGB(150, 130, 138),
         Font = Enum.Font.GothamBold,
         TextSize = 9,
         Parent = btn,
     })
+
     toggleButtons[key] = btn
     btn.MouseButton1Click:Connect(function()
+        rowScale.Scale = 0.96
+        TweenService:Create(rowScale, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
         setToggle(key, not Config[key])
+    end)
+    row.MouseEnter:Connect(function()
+        TweenService:Create(row, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(42, 28, 36) }):Play()
+    end)
+    row.MouseLeave:Connect(function()
+        TweenService:Create(row, TweenInfo.new(0.12), { BackgroundColor3 = C.panel2 }):Play()
     end)
     return row
 end
@@ -1153,29 +1431,29 @@ end
 local function addButton(page, text, fn)
     local btn = new("TextButton", {
         Size = UDim2.new(1, -16, 0, 32),
-        BackgroundColor3 = Color3.fromRGB(50, 50, 70),
+        BackgroundColor3 = Color3.fromRGB(48, 28, 38),
         BorderSizePixel = 0,
         Text = text,
-        TextColor3 = Color3.fromRGB(240, 240, 240),
+        TextColor3 = C.text,
         Font = Enum.Font.GothamSemibold,
         TextSize = 13,
+        AutoButtonColor = false,
         Parent = page,
     })
-    new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = btn })
+    new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = btn })
+    new("UIStroke", { Color = C.stroke, Thickness = 1, Transparency = 0.5, Parent = btn })
+    local scale = new("UIScale", { Scale = 1, Parent = btn })
+
     btn.MouseButton1Click:Connect(function()
+        scale.Scale = 0.95
+        TweenService:Create(scale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
         pcall(fn)
     end)
     btn.MouseEnter:Connect(function()
-        TweenService:Create(btn, TweenInfo.new(0.12), {
-            BackgroundColor3 = Color3.fromRGB(72, 72, 100),
-            Size = UDim2.new(1, -12, 0, 32),
-        }):Play()
+        TweenService:Create(btn, TweenInfo.new(0.12), { BackgroundColor3 = C.accent }):Play()
     end)
     btn.MouseLeave:Connect(function()
-        TweenService:Create(btn, TweenInfo.new(0.12), {
-            BackgroundColor3 = Color3.fromRGB(50, 50, 70),
-            Size = UDim2.new(1, -16, 0, 32),
-        }):Play()
+        TweenService:Create(btn, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(48, 28, 38) }):Play()
     end)
     return btn
 end
@@ -1184,17 +1462,17 @@ end
 local function addLabel(page, text)
     local row = new("Frame", {
         Size = UDim2.new(1, -16, 0, 30),
-        BackgroundColor3 = Color3.fromRGB(26, 26, 36),
+        BackgroundColor3 = C.panel,
         BorderSizePixel = 0,
         Parent = page,
     })
-    new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = row })
+    new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = row })
     local lbl = new("TextLabel", {
         Size = UDim2.new(1, -14, 1, 0),
         Position = UDim2.new(0, 8, 0, 0),
         BackgroundTransparency = 1,
         Text = text,
-        TextColor3 = Color3.fromRGB(190, 205, 225),
+        TextColor3 = Color3.fromRGB(205, 185, 192),
         Font = Enum.Font.Gotham,
         TextSize = 11,
         TextWrapped = true,
@@ -1208,17 +1486,17 @@ end
 local function addTextBox(page, text, default, onChange)
     local row = new("Frame", {
         Size = UDim2.new(1, -16, 0, 34),
-        BackgroundColor3 = Color3.fromRGB(32, 32, 42),
+        BackgroundColor3 = C.panel2,
         BorderSizePixel = 0,
         Parent = page,
     })
-    new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = row })
+    new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = row })
     new("TextLabel", {
         Size = UDim2.new(0.55, 0, 1, 0),
         Position = UDim2.new(0, 10, 0, 0),
         BackgroundTransparency = 1,
         Text = text,
-        TextColor3 = Color3.fromRGB(230, 230, 230),
+        TextColor3 = C.text,
         Font = Enum.Font.Gotham,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -1227,7 +1505,7 @@ local function addTextBox(page, text, default, onChange)
     local box = new("TextBox", {
         Size = UDim2.new(0.4, -12, 0, 24),
         Position = UDim2.new(0.55, 0, 0.5, -12),
-        BackgroundColor3 = Color3.fromRGB(20, 20, 28),
+        BackgroundColor3 = Color3.fromRGB(18, 12, 15),
         BorderSizePixel = 0,
         Text = tostring(default),
         TextColor3 = Color3.fromRGB(255, 255, 255),
@@ -1236,12 +1514,15 @@ local function addTextBox(page, text, default, onChange)
         ClearTextOnFocus = false,
         Parent = row,
     })
-    new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = box })
+    new("UICorner", { CornerRadius = UDim.new(0, 8), Parent = box })
+    new("UIStroke", { Color = C.stroke, Thickness = 1, Transparency = 0.6, Parent = box })
     box.FocusLost:Connect(function()
         onChange(box.Text)
     end)
     return box
 end
+
+showPage("Farm")
 
 ----------------------------------------------------------------------
 -- PAGES
@@ -1264,6 +1545,16 @@ local farmStatus = addLabel(pageFarm, "Farm LV: tắt")
 addToggle(pageFarm, "Bay khi farm (treo trên không)", "FarmHover")
 addTextBox(pageFarm, "Độ cao bay khi farm (studs, 4-5)", Config.FlyHeight, function(t)
     Config.FlyHeight = math.max(0, math.min(30, tonumber(t) or 5))
+end)
+addToggle(pageFarm, "Gom quái đứng trên cao (kiểu video)", "FarmGather")
+addTextBox(pageFarm, "Bán kính gom quái", Config.GatherRadius, function(t)
+    Config.GatherRadius = math.max(20, math.min(400, tonumber(t) or 120))
+end)
+addTextBox(pageFarm, "Độ cao treo khi gom quái", Config.GatherHeight, function(t)
+    Config.GatherHeight = math.max(5, math.min(80, tonumber(t) or 26))
+end)
+addTextBox(pageFarm, "Hitbox khi đánh (lớn = trúng nhiều quái)", Config.BigHitbox, function(t)
+    Config.BigHitbox = math.max(10, math.min(200, tonumber(t) or 70))
 end)
 addTextBox(pageFarm, "Tốc độ bay", Config.FlySpeed, function(t)
     Config.FlySpeed = math.max(10, math.min(300, tonumber(t) or 70))
@@ -1782,10 +2073,10 @@ end)
 -- Hiệu ứng: tiêu đề chạy màu + icon phập phồng
 local titleGrad = new("UIGradient", {
     Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0.0, Color3.fromRGB(255, 225, 120)),
-        ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 150, 90)),
-        ColorSequenceKeypoint.new(0.7, Color3.fromRGB(150, 205, 255)),
-        ColorSequenceKeypoint.new(1.0, Color3.fromRGB(255, 225, 120)),
+        ColorSequenceKeypoint.new(0.0, Color3.fromRGB(255, 236, 240)),
+        ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 108, 136)),
+        ColorSequenceKeypoint.new(0.7, Color3.fromRGB(196, 52, 84)),
+        ColorSequenceKeypoint.new(1.0, Color3.fromRGB(255, 236, 240)),
     }),
     Parent = titleLabel,
 })
@@ -1983,21 +2274,41 @@ task.spawn(function()
     while true do
         task.wait(math.max(0.05, tonumber(Config.FarmDelay) or 0.25))
         if (Config.AutoFarm or Config.RaceAuto) and isAlive() then
-            local enemy = findNearestEnemy(Config.FarmFilter)
-            if enemy then
-                local eRoot = enemy:FindFirstChild("HumanoidRootPart")
-                if eRoot then
-                    if Config.FarmHover then
-                        local h = math.max(0, tonumber(Config.FlyHeight) or 5)
-                        flySet("farm", eRoot.Position + Vector3.new(0, h, 0), Config.FlySpeed)
-                    else
-                        flySet("farm", eRoot.Position + Vector3.new(0, 0, 3.5), Config.FlySpeed)
+            local did = false
+            -- Kiểu gom quái: đứng trên cao giữa khu quái, quái tự mò tới bu quanh chân
+            if Config.FarmGather and Config.AutoFarm and not Config.RaceAuto then
+                local gp, n = gatherPoint(Config.FarmFilter, Config.GatherRadius, Config.GatherHeight)
+                if gp then
+                    flySet("farm", gp, Config.FlySpeed)
+                    local cam = Workspace.CurrentCamera
+                    local root = getRoot()
+                    if cam and root then
+                        pcall(function()
+                            cam.CFrame = CFrame.new(root.Position + Vector3.new(0, 3, 0), gp - Vector3.new(0, tonumber(Config.GatherHeight) or 26, 0))
+                        end)
                     end
+                    bigHitbox()
                     attack()
+                    did = true
                 end
-            else
-                flyClear("farm")
             end
+            if not did then
+                local enemy = findNearestEnemy(Config.FarmFilter)
+                if enemy then
+                    local eRoot = enemy:FindFirstChild("HumanoidRootPart")
+                    if eRoot then
+                        if Config.FarmHover then
+                            local h = math.max(0, tonumber(Config.FlyHeight) or 5)
+                            flySet("farm", eRoot.Position + Vector3.new(0, h, 0), Config.FlySpeed)
+                        else
+                            flySet("farm", eRoot.Position + Vector3.new(0, 0, 3.5), Config.FlySpeed)
+                        end
+                        attack()
+                        did = true
+                    end
+                end
+            end
+            if not did then flyClear("farm") end
         else
             flyClear("farm")
         end
@@ -2009,6 +2320,7 @@ task.spawn(function()
     while true do
         task.wait(0.1)
         if Config.FastAttack and isAlive() then
+            bigHitbox()
             attack()
         end
     end
@@ -2342,10 +2654,16 @@ task.spawn(function()
         task.wait(1)
         if Config.FarmLevel then
             if not farmLvSaved then
-                farmLvSaved = { AutoFarm = Config.AutoFarm, AutoQuest = Config.AutoQuest, QuestAutoStage = Config.QuestAutoStage }
+                farmLvSaved = {
+                    AutoFarm = Config.AutoFarm,
+                    AutoQuest = Config.AutoQuest,
+                    QuestAutoStage = Config.QuestAutoStage,
+                    FarmGather = Config.FarmGather,
+                }
                 if not Config.AutoFarm then setToggle("AutoFarm", true) end
                 if not Config.AutoQuest then setToggle("AutoQuest", true) end
                 if not Config.QuestAutoStage then setToggle("QuestAutoStage", true) end
+                if not Config.FarmGather then setToggle("FarmGather", true) end
             end
             local lv = getLevel()
             local maxLv = math.min(2800, tonumber(Config.MaxLevel) or 2800)
@@ -2370,6 +2688,7 @@ task.spawn(function()
             if not farmLvSaved.AutoFarm then setToggle("AutoFarm", false) end
             if not farmLvSaved.AutoQuest then setToggle("AutoQuest", false) end
             if farmLvSaved.QuestAutoStage == false then setToggle("QuestAutoStage", false) end
+            if farmLvSaved.FarmGather == false then setToggle("FarmGather", false) end
             farmLvSaved = nil
         end
     end
