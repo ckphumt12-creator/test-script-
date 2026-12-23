@@ -14,6 +14,10 @@
     v3.1 thêm: giao diện mới (header có logo KhacPhu, tab capsule ngang, tiêu đề lớn + ô tìm kiếm,
              animation khi bấm tab/toggle/nút), chế độ "Gom quái đứng trên cao" (treo trên khu quái,
              quái bu lại quanh chân rồi chém hitbox lớn).
+    v3.2 sửa: engine bay ghim CFrame mỗi frame (bản cũ set vận tốc bị Humanoid ghi đè nên không bay),
+             thêm "Bay xuyên vật cản" (noclip khi đang bay),
+             nhận nhiệm vụ: dịch chuyển thẳng tới NPC nhận nhiệm vụ rồi mới gọi StartQuest,
+             dòng trạng thái Quest hiện luôn phản hồi của server + tên NPC đã tới.
 ]]
 
 repeat task.wait() until game:IsLoaded()
@@ -70,6 +74,8 @@ local Config = {
     FarmHover = true,
     FlyHeight = 5,
     FlySpeed = 70,
+    FlyNoclip = true,
+    QuestRetakeDelay = 20,
     -- Gom quái kiểu đứng trên cao (như video)
     FarmGather = false,
     GatherRadius = 120,
@@ -429,6 +435,8 @@ local Fly = {
     target = nil,
     owner = nil,
     speed = 70,
+    active = false,
+    paused = false,
 }
 
 local function flySet(owner, pos, speed)
@@ -453,25 +461,56 @@ plr.CharacterAdded:Connect(function()
     Fly.owner = nil
 end)
 
-task.spawn(function()
-    while true do
-        RunService.Heartbeat:Wait()
-        local root = getRoot()
-        local target = Fly.target
-        if root and target and isAlive() then
-            local pos = root.Position
-            local delta = target - pos
-            local dist = delta.Magnitude
-            local speed = math.max(10, tonumber(Fly.speed) or 70)
-            local k = math.min(12, speed / math.max(dist, 0.01))
-            root.AssemblyLinearVelocity = delta * k
-            local flat = Vector3.new(delta.X, 0, delta.Z)
-            if flat.Magnitude > 0.2 then
-                pcall(function()
-                    root.CFrame = CFrame.lookAt(pos, pos + flat)
-                end)
-            end
+-- Engine bay: ghim thẳng CFrame mỗi frame (không dùng vận tốc vì Humanoid sẽ ghi đè
+-- vận tốc riêng mỗi bước vật lý -> trước đây bay không nhúc nhích).
+-- Không bật PlatformStand để nhân vật vẫn đánh / dùng kỹ năng bình thường khi treo trên không.
+RunService.RenderStepped:Connect(function(dt)
+    local root = getRoot()
+    local hum = getHum()
+    if not (root and hum and hum.Health > 0) then
+        if Fly.active then
+            Fly.active = false
         end
+        return
+    end
+    if Fly.paused then
+        pcall(function()
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end)
+        return
+    end
+    local target = Fly.target
+    if target == nil then
+        if Fly.active then
+            Fly.active = false
+            pcall(function()
+                root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            end)
+        end
+        return
+    end
+    Fly.active = true
+    local pos = root.Position
+    local delta = target - pos
+    local dist = delta.Magnitude
+    if dist > 0.05 then
+        local speed = math.max(10, tonumber(Fly.speed) or 70)
+        local step = math.min(speed * math.max(dt, 1 / 240), dist)
+        local newPos = pos + delta.Unit * step
+        local flat = Vector3.new(delta.X, 0, delta.Z)
+        pcall(function()
+            if flat.Magnitude > 0.2 then
+                root.CFrame = CFrame.lookAt(newPos, newPos + flat.Unit)
+            else
+                local rot = root.CFrame - root.CFrame.Position
+                root.CFrame = CFrame.new(newPos) * rot
+            end
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end)
+    else
+        pcall(function()
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end)
     end
 end)
 
@@ -648,9 +687,66 @@ local function readQuestText()
     return table.concat(found, " | ")
 end
 
+-- Tìm NPC nhận nhiệm vụ (model trùng tên NPC, bỏ qua quái trong Workspace.Enemies)
+local function findQuestNPC(npcName)
+    if type(npcName) ~= "string" or npcName == "" then return nil end
+    local want = string.lower(npcName)
+    local best, bestScore = nil, -1
+    local function scoreModel(m)
+        local hum = m:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then return -1 end
+        if not m:FindFirstChild("HumanoidRootPart") then return -1 end
+        local sc = 0
+        if hum.WalkSpeed <= 1 then sc = sc + 2 end
+        for _, d in ipairs(m:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                sc = sc + 2
+                break
+            end
+        end
+        return sc
+    end
+    local function consider(ch)
+        if ch:IsA("Model") and string.lower(ch.Name) == want then
+            local par = ch.Parent
+            if not (par and string.lower(par.Name) == "enemies") then
+                local sc = scoreModel(ch)
+                if sc > bestScore then
+                    best, bestScore = ch, sc
+                end
+            end
+        end
+    end
+    for _, ch in ipairs(Workspace:GetChildren()) do consider(ch) end
+    for _, folderName in ipairs({ "NPCs", "NPC", "Characters", "Map" }) do
+        local f = Workspace:FindFirstChild(folderName)
+        if f then
+            for _, ch in ipairs(f:GetChildren()) do consider(ch) end
+        end
+    end
+    return best
+end
+
+-- Dịch chuyển thẳng tới chỗ NPC rồi gọi nhận nhiệm vụ
+local function goTakeQuest(questName, npcName)
+    local npc = findQuestNPC(npcName)
+    local npcNote = "không thấy NPC " .. tostring(npcName or "?")
+    if npc then
+        local hrp = npc:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            tpTo(hrp.Position + Vector3.new(0, 3, 0))
+            npcNote = "đã tới NPC " .. tostring(npcName)
+            task.wait(0.35)
+        end
+    end
+    local res = invoke("StartQuest", questName, 1)
+    task.wait(0.25)
+    return res, npcNote
+end
+
 local function questTick(force)
     local now = os.clock()
-    local delay = math.max(1, tonumber(Config.QuestPollDelay) or 4)
+    local delay = math.max(1, tonumber(Config.QuestRetakeDelay) or 20)
     if not force and now - QuestState.lastCall < delay then return end
     QuestState.lastCall = now
     local lv = getLevel() or 0
@@ -668,32 +764,46 @@ local function questTick(force)
         QuestState.activeName = cands[QuestState.candIdx] or cands[1]
     end
     local triedName = QuestState.activeName
-    invoke("StartQuest", triedName, 1)
-    task.delay(0.7, function()
-        local txt = readQuestText()
-        QuestState.text = txt
-        local manual = tostring(Config.QuestNameOverride or "")
-        if #txt == 0 and manual == "" and #cands > 1 then
-            QuestState.miss = QuestState.miss + 1
-            if QuestState.miss >= 2 then
-                QuestState.miss = 0
-                QuestState.candIdx = (QuestState.candIdx % #cands) + 1
-                QuestState.activeName = cands[QuestState.candIdx]
-            end
-        elseif #txt > 0 then
+
+    -- tạm dừng bay để khỏi bị vòng farm kéo đi trong lúc đứng ở NPC
+    Fly.paused = true
+    local res, npcNote = goTakeQuest(triedName, stage.note)
+    Fly.paused = false
+
+    local txt = readQuestText()
+    QuestState.text = txt
+    local manual = tostring(Config.QuestNameOverride or "")
+    if #txt == 0 and manual == "" and #cands > 1 then
+        QuestState.miss = QuestState.miss + 1
+        if QuestState.miss >= 2 then
             QuestState.miss = 0
+            QuestState.candIdx = (QuestState.candIdx % #cands) + 1
+            QuestState.activeName = cands[QuestState.candIdx]
         end
-        if QuestStatusLabel then
-            local s = QuestStages[QuestState.idx]
-            QuestStatusLabel.Text = string.format(
-                "Cấp %d → mốc %d (%s) | đang dùng: %s",
-                math.floor(getLevel() or 0),
-                s and s.lv or 0,
-                s and s.note or "?",
-                tostring(QuestState.activeName)
-            )
-        end
-    end)
+    elseif #txt > 0 then
+        QuestState.miss = 0
+    end
+
+    local resTxt = ""
+    if type(res) == "string" and #res > 0 then
+        resTxt = " | server: " .. tostring(res)
+    elseif res == nil then
+        resTxt = " | server: không phản hồi"
+    end
+    QuestState.lastResult = resTxt
+
+    if QuestStatusLabel then
+        local s = QuestStages[QuestState.idx]
+        QuestStatusLabel.Text = string.format(
+            "Cấp %d → mốc %d (%s) | NV: %s | %s%s",
+            math.floor(getLevel() or 0),
+            s and s.lv or 0,
+            s and s.note or "?",
+            tostring(QuestState.activeName),
+            npcNote or "",
+            resTxt
+        )
+    end
 end
 
 -- WORLD SCAN (một lần quét dùng cho ESP + farm cho nhẹ)
@@ -1543,6 +1653,7 @@ addTextBox(pageFarm, "Cấp tối đa (tối đa 2800)", Config.MaxLevel, functi
 end)
 local farmStatus = addLabel(pageFarm, "Farm LV: tắt")
 addToggle(pageFarm, "Bay khi farm (treo trên không)", "FarmHover")
+addToggle(pageFarm, "Bay xuyên vật cản (noclip khi bay)", "FlyNoclip")
 addTextBox(pageFarm, "Độ cao bay khi farm (studs, 4-5)", Config.FlyHeight, function(t)
     Config.FlyHeight = math.max(0, math.min(30, tonumber(t) or 5))
 end)
@@ -1568,6 +1679,9 @@ addToggle(pageQuest, "Auto Quest theo giai đoạn cấp", "QuestAutoStage")
 addToggle(pageQuest, "Auto Quest (bật/tắt chung)", "AutoQuest")
 addTextBox(pageQuest, "Ghi đè tên nhiệm vụ (trống = tự chọn theo cấp)", Config.QuestNameOverride, function(t)
     Config.QuestNameOverride = tostring(t or "")
+end)
+addTextBox(pageQuest, "Chu kỳ nhận lại nhiệm vụ (giây)", Config.QuestRetakeDelay, function(t)
+    Config.QuestRetakeDelay = math.max(3, math.min(120, tonumber(t) or 20))
 end)
 QuestStatusLabel = addLabel(pageQuest, "Chưa đọc được cấp — đang chờ...")
 addButton(pageQuest, "Nhận / trả nhiệm vụ ngay", function()
@@ -2178,8 +2292,9 @@ local boatVel = nil
 task.spawn(function()
     while true do
         task.wait(0.15)
-        -- Noclip
-        if Config.Noclip and isAlive() then
+        -- Noclip (bật riêng, hoặc tự bật khi đang bay để xuyên vật cản)
+        local wantNoclip = Config.Noclip or ((Config.FlyNoclip ~= false) and Fly.active)
+        if wantNoclip and isAlive() then
             local c = getChar()
             if c then
                 for _, p in ipairs(c:GetDescendants()) do
